@@ -75,7 +75,7 @@ if [ -f "$pi_mounts_file" ]; then
       echo "$0: error: $pi_mounts_file: bad mount name: $dest" >&2
       exit 1
     fi
-    pi_extra_mounts+=("-v" "$src:/mnt/$dest:ro")
+    pi_extra_mounts+=("-v" "$src:/mnt/${dest}:ro")
   done <<< "$(sed -E 's/^[[:space:]]*#.*//; s/[[:space:]]+#.*//; s/[[:space:]]*\|/|/g; s/\|[[:space:]]*/|/g; s/[[:space:]]+$//' "$pi_mounts_file")"
 fi
 
