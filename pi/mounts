@@ -6,3 +6,5 @@
 # Examples:
 # ~/Code/my_project | ~/Documents/my project specs
 # ~/Code/my_project | /Volumes/External Data | specs
+~/.pi/torrents | ~/.cache/mdb | mdb-catalog
+~/.pi/torrents | ~/.files/bin | mdb-bin
