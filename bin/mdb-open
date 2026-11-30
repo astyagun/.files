@@ -8,10 +8,12 @@
 #   kinopoisk      kinopoisk.ru              (via Wikidata)
 #   rottentomatoes rottentomatoes.com        (via Wikidata)
 #   anilist        anilist.co                (via Wikidata)
+#   rutracker      rutracker.org search      (query from the offline catalog)
+#   tpb            thepiratebay.org search   (fallback; EN originals only)
 #
 # -p/--print: print the URL instead of opening it.
 # macOS only: opening uses `open` — deliberately no xdg-open fallback.
-# Non-imdb services need the title to have the cross-id on Wikidata.
+# Wikidata services need the cross-id on Wikidata; rutracker/tpb need the catalog.
 set -euo pipefail
 source "$(dirname "$0")/_mdb_common"
 
@@ -30,13 +32,26 @@ set -- "${args[@]+"${args[@]}"}"
 id="${1:-}"; service="${2:-imdb}"
 [[ "$id" =~ ^tt[0-9]+$ ]] || { echo "bad tconst: $id" >&2; exit 65; }
 case "$service" in
-  imdb|wikipedia|tmdb|kinopoisk|rottentomatoes|anilist) ;;
+  imdb|wikipedia|tmdb|kinopoisk|rottentomatoes|anilist|rutracker|tpb) ;;
   *) echo "bad service: $service" >&2; exit 65 ;;
 esac
 
 url="https://www.imdb.com/title/$id/"
 
-if [[ "$service" != imdb ]]; then
+if [[ "$service" == rutracker || "$service" == tpb ]]; then
+  # Search query from the catalog's own title — no Wikidata round-trip.
+  mdb_require_catalog
+  title=$(sqlite3 "$MDB_DB" "SELECT primary_title FROM titles WHERE tconst = '$id';")
+  [[ -n "$title" ]] || { echo "not found: $id" >&2; exit 1; }
+  year=$(sqlite3 "$MDB_DB" "SELECT COALESCE(start_year,'') FROM titles WHERE tconst = '$id';")
+  q=$(jq -rn --arg q "$title${year:+ $year}" '$q|@uri')
+  case "$service" in
+    rutracker) url="https://rutracker.org/forum/tracker.php?nm=$q" ;;
+    tpb)       url="https://thepiratebay.org/search/$q/0" ;;
+  esac
+fi
+
+if [[ "$service" != imdb && "$service" != rutracker && "$service" != tpb ]]; then
   # One Wikidata query: tconst -> all cross-ids we know how to turn into URLs.
   # P2603/P8729 are type-scoped properties (Kinopoisk *film* / AniList *anime*),
   # so the /film/ and /anime/ URL kinds below match what the ids can point to.
