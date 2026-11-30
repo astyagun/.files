@@ -23,6 +23,7 @@
 - If you ask the user for anything, make no tool call in the same message — let them reply without scrolling back.
 - Before starting, ask what the user didn't think to mention and could answer in a line faster than you find out, whenever the answer would change your approach.
 - When a plan is justified, fetch the template from <https://raw.githubusercontent.com/astyagun/.vim/refs/heads/master/UltiSnips/markdown.snippets>, lines between `snippet plan` and `endsnippet`; ask filling questions one at a time.
+- Before starting implementation suggest user a search for existing solutions, that use similar building blocks you are going to use.
 
 ## Principles
 
