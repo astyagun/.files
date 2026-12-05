@@ -3,6 +3,10 @@
 # Control if F1, F2, etc. keys work as function keys or as media keys
 
 case $1 in
+  status)
+    defaults read -g com.apple.keyboard.fnState
+    exit
+    ;;
   toggle)
     CURRENT_VALUE=$(defaults read -g com.apple.keyboard.fnState)
     if [[ $CURRENT_VALUE == 1 ]]; then
@@ -18,7 +22,7 @@ case $1 in
     NEW_VALUE=true
     ;;
   *)
-    echo "Usage: $(basename "$0") {toggle|true|false}"
+    echo "Usage: $(basename "$0") {status|toggle|true|false}"
     echo "  toggle: Switch between true and false"
     echo "  true:   F1, F2, etc. work as function keys"
     echo "  false:  F1, F2, etc. work as media keys"
