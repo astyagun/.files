@@ -1,0 +1,14 @@
+# Host paths the Pi container may write to. One path per line ('~' or absolute), '#' starts a comment.
+# Trailing '/*' covers everything below the directory. Governs every mount: the project workspace (the
+# directory Pi launches in), pi/mounts entries (matched by their host source), and git-ignored paths that
+# pi/visible keeps unmasked. Everything else stays :ro — absence from the list is the safe default.
+#
+# Example:
+# ~/Code/my_project
+# ~/Code/my_project/notes/*
+
+~/.files
+~/.local/share/mdb
+~/.vim
+~/Code/*
+~/Downloads

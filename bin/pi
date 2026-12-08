@@ -1,17 +1,44 @@
 #!/usr/bin/env zsh
-# Zsh, because macOS bash is old and doesn't support arrays
-
 # Run Pi agent in a Docker container as a sandbox
 # Mount ".git" directory in read-only mode to prevent accidental destructive changes to the repository
 # Mount git ignored files and directories to prevent accidental modifications
 
 # Pi containerization docs: https://pi.dev/docs/latest/containerization
 
+# TODO: Add tests and refactor using Bash and simpler concepts
+
+# Global config files: one path per line ('~' or absolute, '#' starts a comment, trailing '/' ignored).
+# Kept outside projects and ~/.pi/agent on purpose: the sandbox must not see or tamper with them.
+pi_list() {  # $1 = file; normalized paths on stdout, error on a bare relative path
+  local line
+  while read -r line; do
+    line=${line%/}
+    [ -z "$line" ] && continue
+    [[ "$line" == '~'* ]] && line=${line/#\~/$HOME}
+    [[ "$line" == /* ]] || { echo "$0: error: $1: not an absolute or ~ path: $line" >&2; return 1 }
+    print -r -- "$line"
+  done < <(sed -E 's/^[[:space:]]*#.*//; s/[[:space:]]+#.*//; s/[[:space:]]*$//' "$1")
+}
+
+# pi/visible: git ignored paths that stay visible instead of masked.
+# pi/writable: host paths the container may write to — governs the workspace, pi/mounts entries (by their
+# host source) and visible git-ignored paths; '/*' covers everything below. Absence = :ro, the safe default.
+pi_visible_file="$HOME/.files/pi/visible"
+pi_writable_file="$HOME/.files/pi/writable"
+pi_visible=() pi_writable=()
+if [ -f "$pi_visible_file" ]; then pi_visible=("${(@f)$(pi_list "$pi_visible_file")}") || exit 1; fi
+if [ -f "$pi_writable_file" ]; then pi_writable=("${(@f)$(pi_list "$pi_writable_file")}") || exit 1; fi
+
+pi_is_writable() {  # $1 = host path
+  local w
+  for w in "${pi_writable[@]}"; do
+    [[ ( "$w" == */\* && "$1" == ${w%\*}* ) || "$1" == "$w" ]] && return 0
+  done
+  return 1
+}
+
 workspace_read_only=":ro"
-if [[ $(dirname $PWD) == ~/Code ]] || [[ $PWD == ~/.files ]] || [[ $PWD == ~/.vim ]] || [[ $PWD == ~/Downloads ]]; then
-  # Allow writing to FS only in code projects directories and ~/Downloads 
-  workspace_read_only=""
-fi
+pi_is_writable "$PWD" && workspace_read_only=""
 
 tty=""
 if [ -t 0 ]; then
@@ -19,30 +46,11 @@ if [ -t 0 ]; then
   tty="--tty"
 fi
 
-# Global config: git ignored paths excluded from masking, one path per line ('~' or absolute, no bare relative
-# paths), '#' starts a comment. Explicit paths on purpose: a bare relative name could unexpectedly match the same
-# named directory in different projects.
-# Kept outside projects and ~/.pi/agent on purpose: the sandbox must not see or tamper with it.
-pi_visible_file="$HOME/.files/pi/visible"
-pi_visible=()
-if [ -f "$pi_visible_file" ]; then
-  while read -r line; do
-    line=${line%/}
-    [ -z "$line" ] && continue
-    if [[ "$line" == '~'* ]]; then
-      line=${line/#\~/$HOME}
-    elif [[ "$line" != /* ]]; then
-      echo "$0: error: $pi_visible_file: not an absolute or ~ path: $line" >&2
-      exit 1
-    fi
-    pi_visible+=("$line")
-  done <<< "$(sed -E 's/^[[:space:]]*#.*//; s/[[:space:]]+#.*//; s/[[:space:]]*$//' "$pi_visible_file")"
-fi
-
-# Global config: custom per-project read-only mounts. '|'-separated fields: project directory, host path, optional
-# mount name. Mounts appear at /mnt/<basename of host path>, or /mnt/<custom name> with the third field. '~' or
-# absolute paths, '#' starts a comment, spaces in paths are fine, '|' must not appear in paths. Mounted outside
-# /workspace on purpose: a mount can't shadow workspace content.
+# Global config: custom per-project mounts. '|'-separated fields: project directory, host path, optional mount
+# name. Mounts appear at /mnt/<basename of host path>, or /mnt/<custom name> with the third field. '~' or
+# absolute paths, '#' starts a comment, spaces in paths are fine, '|' must not appear in paths. Mounted read-only
+# unless the source is listed in pi/writable. Mounted outside /workspace on purpose: a mount can't shadow
+# workspace content.
 pi_mounts_file="$HOME/.files/pi/mounts"
 pi_extra_mounts=()
 if [ -f "$pi_mounts_file" ]; then
@@ -75,7 +83,8 @@ if [ -f "$pi_mounts_file" ]; then
       echo "$0: error: $pi_mounts_file: bad mount name: $dest" >&2
       exit 1
     fi
-    pi_extra_mounts+=("-v" "$src:/mnt/${dest}:ro")
+    mode=ro; pi_is_writable "$src" && mode=rw
+    pi_extra_mounts+=("-v" "$src:/mnt/${dest}:${mode}")
   done <<< "$(sed -E 's/^[[:space:]]*#.*//; s/[[:space:]]+#.*//; s/[[:space:]]*\|/|/g; s/\|[[:space:]]*/|/g; s/[[:space:]]+$//' "$pi_mounts_file")"
 fi
 
@@ -108,7 +117,11 @@ if [ -d '.git' ]; then
       .DS_Store|*/.DS_Store|undodir/*) continue ;;
     esac
     if (( ${pi_visible[(Ie)$PWD/$git_ignore]} )); then
-      # Excluded from git ignore masking: no bind mount, inherits workspace mount permissions
+      # Excluded from git ignore masking: visible. Writable paths get an explicit rw bind; the rest inherit
+      # the workspace mount permissions
+      if pi_is_writable "$PWD/$git_ignore"; then
+        git_ignores_volumes+=("-v" "$PWD/$git_ignore:/workspace/$git_ignore:rw")
+      fi
       continue
     elif [ -f "$git_ignore" ]; then
       # If it's a file, mount an empty file on top of it
