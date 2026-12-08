@@ -12,6 +12,7 @@
   - Git-ignored files are masked (hidden) in the Pi container
   - `/workspace` may or may not be writable
   - For details about how Pi is launched see `astyagun/.files` - `bin/pi` on GitHub
+  - `~/.pi/agent/**` is deployed by Ansible from Git repos - edit the repo copy, the live file gets overwritten
 
 ## User
 
