@@ -1,3 +1,4 @@
 *.swo
 *.swp
 /config/vifm/vifminfo
+spec/examples.txt

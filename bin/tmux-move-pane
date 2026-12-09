@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Move the current pane to the top/bottom/left/right edge of the window, like
+# Vim's Ctrl-W K/J/H/L, and share the space out the way Vim does:
+#
+#   - the pane spans the whole window in the other direction;
+#   - the lanes along the direction of the move become equal, the moved pane
+#     taking the odd cell first and the last lane what the others leave;
+#   - the row of panes the pane leaves is split evenly between those that stay.
+#
+# A "lane" is a set of panes at the same distance from the edge the panes are
+# measured from, and a resize only moves a boundary of the pane it is given, so
+# lanes have to be siblings of one split.  In a nested tree - panes that reach
+# over each other - the move still lands and the moved pane still takes Vim's
+# share, but the lanes that are not siblings keep what join-pane left them.
+#
+# Unlike Vim the layout keeps its shape: where Vim would rebuild the panes into
+# new rows or columns, this only moves the borders.
+#
+# Ctrl-W = makes every row the same height and every column the same width,
+# except along an axis whose panes reach over each other, which is left alone.
+# tmux's own equalizer is the last resort, for a window where neither axis can
+# be sized at all.
+#
+# Usage: tmux-move-pane <up|down|left|right|equal>   (equal = Vim's Ctrl-W =)
+
+set -u
+
+# The tmux server keeps the PATH it was started with, so neither this script nor
+# tmux itself has to be on it
+PATH="${PATH:+$PATH:}/opt/homebrew/bin:/usr/local/bin"
+
+case ${1:-} in
+  up)    join=(-v -b -f); pick=(head -1); axis=v; edge=pane_at_top;;
+  down)  join=(-v -f);    pick=(tail -1); axis=v; edge=pane_at_bottom;;
+  left)  join=(-h -b -f); pick=(head -1); axis=h; edge=pane_at_left;;
+  right) join=(-h -f);    pick=(tail -1); axis=h; edge=pane_at_right;;
+  equal) ;;
+  *) tmux display 'usage: tmux-move-pane up|down|left|right|equal'; exit 1;;
+esac
+
+# pos    what names a lane
+# size   how far the lane reaches along the direction being evened out
+# across the dimension the lane's panes tile to fill the window
+set_axis() {
+  case $1 in
+    v) pos=pane_top;  size=pane_height; across=pane_width;  across_pos=pane_left
+       flag=-y flag_across=-x room=window_height; full=window_width;;
+    h) pos=pane_left; size=pane_width;  across=pane_height; across_pos=pane_top
+       flag=-x flag_across=-y room=window_width;  full=window_height;;
+  esac
+}
+
+# The window in one read, one line per pane.
+snapshot() { tmux list-panes -F "#{$pos} #{$size} #{$across} #{pane_id} #{$across_pos}"; }
+
+# The lanes have to be siblings for their resizes to trade space with each
+# other.  Once a pane reaches across a lane boundary the tree is nested, and a
+# resize moves some other boundary instead, leaving a sliver behind.
+siblings() {
+  awk '{ from[NR] = $1; to[NR] = $1 + $2 }
+       END {
+         for (i = 1; i <= NR; i++)
+           for (j = i + 1; j <= NR; j++)
+             if (from[i] < to[j] && from[j] < to[i] && (from[i] != from[j] || to[i] != to[j])) exit 1
+       }' <<<"$1"
+}
+
+# One line per lane, in order: where it starts and a pane in it to resize.
+lanes() {
+  awk '{ if (!($1 in rep)) rep[$1] = $4 } END { for (l in rep) print l, rep[l] }' <<<"$1" | sort -n
+}
+
+# Even out the lanes along the current axis.  The pane that was moved gets the
+# odd cell first, the lanes above or before it next, and the last lane takes what
+# they leave.  That is how Vim hands the space out.
+equalize() {
+  local panes n usable share odd bonus left each extra last lane pane i=0
+  panes=$(snapshot)
+  n=$(awk '{ print $1 }' <<<"$panes" | sort -u | wc -l)
+  [ "$n" -lt 2 ] && return 0
+  usable=$(( $(tmux display -p "#{$room}") - n + 1 ))
+  share=$(( usable / n ))
+  odd=$(( usable % n ))
+
+  if ! siblings "$panes"; then
+    # A nested tree: only the pane we moved has clean boundaries, and it takes
+    # the odd cell here too.
+    tmux resize-pane -t "$moved" "$flag" $(( share + (odd > 0) ))
+    return 0
+  fi
+
+  bonus=$(( odd > 0 ))
+  tmux resize-pane -t "$moved" "$flag" $(( share + bonus ))
+  left=$(( usable - share - bonus ))
+  each=$(( left / (n - 1) ))
+  extra=$(( left % (n - 1) ))
+  last=$(awk '{ print $1 }' <<<"$panes" | sort -n | tail -1)
+  while read -r lane pane; do
+    [ "$pane" = "$moved" ] || [ "$lane" = "$last" ] && continue
+    tmux resize-pane -t "$pane" "$flag" $(( each + (i < extra) ))
+    i=$(( i + 1 ))
+  done < <(lanes "$panes")
+}
+
+# Vim's Ctrl-W =: every row the same height, every column the same width.  A
+# pane that reaches the far edge is left out and takes what the others leave,
+# which is where Vim puts the odd cell.  Unlike a move this needs no lanes: the
+# size every pane is heading for is the same, so any boundary will do.  A nested
+# axis returns 1 without touching anything.
+even_out() {
+  local panes extent n share at wide pane
+  panes=$(snapshot)
+  siblings "$panes" || return 1
+  n=$(awk '{ print $1 }' <<<"$panes" | sort -u | wc -l)
+  [ "$n" -lt 2 ] && return 0
+  extent=$(tmux display -p "#{$room}")
+  share=$(( (extent - n + 1) / n ))
+  while read -r at wide _ pane _; do
+    [ $(( at + wide )) -lt "$extent" ] && tmux resize-pane -t "$pane" "$flag" "$share"
+  done <<<"$panes"
+  return 0
+}
+
+# tmux's own equalizer, one split at a time.  It spreads the panes of a split
+# and ignores the splits among it, so it is rough, but it is the only thing that
+# will touch a nested tree.
+spread() {
+  local pane
+  for pane in $(tmux list-panes -F '#{pane_id}'); do tmux select-layout -E -t "$pane"; done
+}
+
+if [ "$1" = equal ]; then
+  set_axis v
+  even_out && sized=1
+  set_axis h
+  even_out && sized=1
+  # -E last of all: a resize after it can leave panes wider than the window.
+  [ -z "${sized:-}" ] && spread
+  exit 0
+fi
+
+set_axis "$axis"
+
+# Where this pane is, how far it reaches across, and how far it could.
+read -r self at_edge across_me across_full <<<"$(tmux display -p "#{pane_id} #{$edge} #{$across} #{$full}")"
+moved=$self
+
+# Already on that edge, spanning the window - which is what a zoomed window
+# looks like from inside, and swap-pane did nothing there either.  Vim shuffles
+# the sizes here, but there is nothing to move.
+[ "$at_edge" = 1 ] && [ "$across_me" = "$across_full" ] && exit 0
+
+panes=$(snapshot)
+
+# The panes that shared our row of the window: they split the space we leave.
+band=$(awk -v s="$self" '$4 == s { print $1, $2 }' <<<"$panes")
+read -r -a mates <<<"$(awk -v b="$band" -v s="$self" '$1 " " $2 == b && $4 != s { print $4 }' <<<"$panes" | tr '\n' ' ')"
+# Their ids, because the move changes where the row sits and the row stays the
+# same panes.  One line: awk -v cannot carry a newline, and macOS awk says so.
+row=$(awk -v b="$band" '$1 " " $2 == b { print $4 }' <<<"$panes" | tr '\n' ' ')
+# What the band holds in all.  It is not always the whole window: another pane
+# can reach past both its ends.
+band_room=$(awk -v b="$band" '$1 " " $2 == b { s += $3; n++ } END { print s + n - 1 }' <<<"$panes")
+
+# Does a resize of a mate along the row stay inside the row?  Only if the row is
+# a cell of its own in the layout tree, and the geometry cannot say: a window
+# cut into columns first looks exactly like one cut into rows first, and there a
+# resize along the row drags the column boundary and the panes below with it.  So
+# ask tmux with one cell, and take it back if anything outside the row moved.
+shares_the_row() {
+  local first=$1 before was answer
+  before=$(snapshot)
+  was=$(awk -v p="$first" '$4 == p { print $3 }' <<<"$before")
+  tmux resize-pane -t "$first" "$flag_across" $(( was + 1 ))
+  awk -v ids="$row" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) member[a[i]] = 1 }
+                     NR == FNR { if (!($4 in member)) size[$4] = $3; next }
+                     !($4 in member) && size[$4] != $3 { dragged = 1 }
+                     END { exit dragged }' <(printf '%s\n' "$before") <(snapshot)
+  answer=$?
+  tmux resize-pane -t "$first" "$flag_across" "$was"
+  return $answer
+}
+
+# Any other pane will do: -f makes ours span the whole window, so it lands on
+# the wanted edge either way.  First/last of the layout order keeps the rest of
+# the panes in their order.
+other=$(awk -v s="$self" '$4 != s { print $4 }' <<<"$panes" | "${pick[@]}")
+[ -z "$other" ] && exit 0
+tmux join-pane "${join[@]}" -s "$self" -t "$other"
+
+equalize
+
+# The row we left is shared out evenly between the panes that stayed, when the
+# row can hold the space; otherwise it keeps what join-pane gave it.
+if [ ${#mates[@]} -gt 1 ] && shares_the_row "${mates[0]}"; then
+  count=${#mates[@]}
+  usable=$(( band_room - count + 1 ))
+  each=$(( usable / count ))
+  odd=$(( usable % count ))
+  i=0
+  # The first of them take the odd cells; the last takes what they leave.
+  while [ "$i" -lt $(( count - 1 )) ]; do
+    tmux resize-pane -t "${mates[i]}" "$flag_across" $(( each + (i < odd) ))
+    i=$(( i + 1 ))
+  done
+fi
+
+tmux select-pane -t "$self"
