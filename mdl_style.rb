@@ -1,3 +1,7 @@
 all
-exclude_rule "MD013" # Line length
-rule "MD007", indent: 2
+
+exclude_rule "line-length"
+rule "LNR001", line_length: 120
+
+rule "ol-prefix", style: :ordered
+rule "ul-indent", indent: 2
