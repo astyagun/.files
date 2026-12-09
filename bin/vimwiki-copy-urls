@@ -2,15 +2,15 @@
 
 # Can be used in Automator like this: `~/.files/bin/vimwiki-copy-urls "$@"`
 
-WIKI_ROOT_PATH = "#{ENV['HOME']}/Nextcloud/"
+WIKI_ROOT_PATH = "#{ENV["HOME"]}/Nextcloud/".freeze
 
 WIKI_URLS = ARGV.map do |relative_file_path|
   absolute_file_path              = File.expand_path relative_file_path
   relative_to_wiki_root_file_path = absolute_file_path.delete_prefix WIKI_ROOT_PATH
   raw_wiki_url                    = "wiki://#{relative_to_wiki_root_file_path}"
 
-  raw_wiki_url.gsub ' ', '%20'
+  raw_wiki_url.gsub " ", "%20"
 end
 
-ENV['LANG'] = 'ru_RU.UTF-8'
+ENV["LANG"] = "ru_RU.UTF-8"
 system %(echo "#{WIKI_URLS.join '\n'}" | pbcopy)
