@@ -6,11 +6,11 @@ RSpec.describe "bin/mdb-mark" do
   subject(:mark) { mdb_run("mdb-mark", tconst, status, *reason) }
 
   let(:tconst) { "tt0087803" }
-  let(:status) { "watched" }
+  let(:status) { "seen" }
   let(:reason) { [] }
 
   it "records the mark" do
-    expect { mark }.to change { marks_row(tconst) }.from(nil).to(["watched", nil])
+    expect { mark }.to change { marks_row(tconst) }.from(nil).to(["seen", nil])
   end
 
   context "when a reason is given" do
@@ -62,11 +62,11 @@ RSpec.describe "bin/mdb-mark" do
       mdb_run("mdb-mark", tconst, status, env: env)
 
       row = mdb_run("mdb-find", tconst, "--fields", "mark", env: env).json.first.fetch("mark")
-      expect(row).to eq("status" => "watched", "reason" => nil, "seasons" => nil)
+      expect(row).to eq("status" => "seen", "reason" => nil, "seasons" => nil)
     end
   end
 
-  context "when a series is watched" do
+  context "when a series is seen" do
     let(:tconst) { "tt1111111" }
 
     it "snapshots the finished seasons" do
@@ -84,7 +84,7 @@ RSpec.describe "bin/mdb-mark" do
     end
   end
 
-  context "when a movie is watched" do
+  context "when a movie is seen" do
     it "records no seasons" do
       mark
       expect(marks_seasons(tconst)).to be_nil
@@ -139,7 +139,7 @@ RSpec.describe "bin/mdb-mark" do
     before { mdb_run("mdb-mark", tconst, "rejected", "maybe") }
 
     it "replaces status and reason" do
-      expect { mark }.to change { marks_row(tconst) }.from(%w[rejected maybe]).to(["watched", nil])
+      expect { mark }.to change { marks_row(tconst) }.from(%w[rejected maybe]).to(["seen", nil])
     end
   end
 

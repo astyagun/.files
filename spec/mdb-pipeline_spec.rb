@@ -43,7 +43,7 @@ RSpec.describe "mdb pipeline" do
     mdb_run("mdb-fetch", env: chain_env)
     mdb_run("mdb-import", env: chain_env)
 
-    expect { mdb_run("mdb-mark", "tt0001", "watched") }
-      .to change { marks_row("tt0001") }.from(nil).to(["watched", nil])
+    expect { mdb_run("mdb-mark", "tt0001", "seen") }
+      .to change { marks_row("tt0001") }.from(nil).to(["seen", nil])
   end
 end

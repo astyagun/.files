@@ -33,10 +33,10 @@ RSpec.describe "bin/mdb-vet" do
     end
 
     context "when the catalog marks a title" do
-      before { mdb_run("mdb-mark", "tt0087803", "watched") }
+      before { mdb_run("mdb-mark", "tt0087803", "seen") }
 
-      it "shows the watched tick" do
-        expect(render.output.each_line.first).to include("The Thing", "[✓]")
+      it "shows the seen mark" do
+        expect(render.output.each_line.first).to include("The Thing", "[s]")
       end
     end
 
@@ -52,7 +52,7 @@ RSpec.describe "bin/mdb-vet" do
     context "when the buffer un-marks a marked title" do
       let(:buffer) { write_buffer(["tt0087803", "u", ""]) }
 
-      before { mdb_run("mdb-mark", "tt0087803", "watched") }
+      before { mdb_run("mdb-mark", "tt0087803", "seen") }
 
       it "shows the empty box again" do
         expect(render.output.each_line.first).to include("The Thing", "[ ]")
@@ -245,7 +245,7 @@ RSpec.describe "bin/mdb-vet" do
 
     example_group "the marker bar" do
       def bar(tconst)
-        item = render.raw_output.split("\0").reject(&:empty?).find { |i| i.include?(tconst) }
+        item = render.raw_output.split("\0").reject(&:empty?).find { |l| l.include?(tconst) }
         item[/\e\[38[0-9;]*m/, 0]
       end
 
@@ -300,8 +300,8 @@ RSpec.describe "bin/mdb-vet" do
         end
       end
 
-      context "when a title is watched" do
-        before { mdb_run("mdb-mark", "tt0087803", "watched") }
+      context "when a title is seen" do
+        before { mdb_run("mdb-mark", "tt0087803", "seen") }
 
         it "paints green" do
           expect(bar("tt0087803")).to eq "\e[38;5;108m"
@@ -317,18 +317,18 @@ RSpec.describe "bin/mdb-vet" do
       end
     end
 
-    context "when a series is watched up to a season" do
-      before { mdb_run("mdb-mark", "tt1111111", "watched", "--seasons", "1") }
+    context "when a series is seen up to a season" do
+      before { mdb_run("mdb-mark", "tt1111111", "seen", "--seasons", "1") }
 
       it "shows the season count in the mark" do
-        expect(render.output).to include("[\u27131]")
+        expect(render.output).to include("[s1]")
       end
     end
 
     context "when the buffer overrides the catalog mark" do
       let(:buffer) { write_buffer(%w[tt0087803 rejected slop]) }
 
-      before { mdb_run("mdb-mark", "tt0087803", "watched") }
+      before { mdb_run("mdb-mark", "tt0087803", "seen") }
 
       it "shows the buffered verdict with its reason" do
         expect(render.output.each_line.first).to include("[r]", "slop")
@@ -393,14 +393,14 @@ RSpec.describe "bin/mdb-vet" do
 
   describe "--buf add with a season count" do
     subject(:add) do
-      mdb_run("mdb-vet", "--buf", "add", "watched", "tt1111111", "1", env: {"MDB_VET_BUFFER" => buffer})
+      mdb_run("mdb-vet", "--buf", "add", "seen", "tt1111111", "1", env: {"MDB_VET_BUFFER" => buffer})
     end
 
     let(:buffer) { write_file("buffer", "") }
 
     it "records seasons in the buffer" do
       add
-      expect(File.read(buffer)).to eq "tt1111111\x1fwatched\x1f\x1f1\n"
+      expect(File.read(buffer)).to eq "tt1111111\x1fseen\x1f\x1f1\n"
     end
   end
 
@@ -441,10 +441,10 @@ RSpec.describe "bin/mdb-vet" do
   describe "--apply" do
     subject(:apply) { mdb_run("mdb-vet", "--apply", buffer) }
 
-    let(:buffer) { write_buffer(["tt0087803", "watched", ""]) }
+    let(:buffer) { write_buffer(["tt0087803", "seen", ""]) }
 
     it "replays the buffer into the marks database" do
-      expect { apply }.to change { marks_row("tt0087803") }.from(nil).to(["watched", nil])
+      expect { apply }.to change { marks_row("tt0087803") }.from(nil).to(["seen", nil])
     end
 
     it "reports the replay on stderr" do
@@ -468,7 +468,7 @@ RSpec.describe "bin/mdb-vet" do
     end
 
     context "when the buffer holds two verdicts for one title" do
-      let(:buffer) { write_buffer(["tt0087803", "watched", ""], %w[tt0087803 rejected slop]) }
+      let(:buffer) { write_buffer(["tt0087803", "seen", ""], %w[tt0087803 rejected slop]) }
 
       it "keeps the last verdict" do
         expect { apply }.to change { marks_row("tt0087803") }.from(nil).to(%w[rejected slop])
@@ -476,7 +476,7 @@ RSpec.describe "bin/mdb-vet" do
     end
 
     context "when a verdict un-marks an earlier one" do
-      let(:buffer) { write_buffer(["tt0087803", "watched", ""], ["tt0087803", "u", ""]) }
+      let(:buffer) { write_buffer(["tt0087803", "seen", ""], ["tt0087803", "u", ""]) }
 
       before { mdb_run("mdb-mark", "tt0087803", "interested") }
 
@@ -486,7 +486,7 @@ RSpec.describe "bin/mdb-vet" do
     end
 
     context "when a line breaks the rules" do
-      let(:buffer) { write_buffer(["tt0087803", "watched", ""], ["tt0032138", "watching", ""]) }
+      let(:buffer) { write_buffer(["tt0087803", "seen", ""], ["tt0032138", "watching", ""]) }
 
       it { is_expected.to have_exit_status(65) }
 
@@ -496,22 +496,22 @@ RSpec.describe "bin/mdb-vet" do
     end
 
     context "when a line holds a bad tconst" do
-      let(:buffer) { write_file("buffer", "not-a-tconst\twatched\t\n") }
+      let(:buffer) { write_file("buffer", "not-a-tconst\tseen\t\n") }
 
       it { is_expected.to have_exit_status(65) }
     end
 
     context "when a line holds a bad reason" do
-      let(:buffer) { write_file("buffer", "tt0087803\twatched\tBad Reason\n") }
+      let(:buffer) { write_file("buffer", "tt0087803\tseen\tBad Reason\n") }
 
       it { is_expected.to have_exit_status(65) }
     end
 
     context "when the buffer's last line has no newline" do
-      let(:buffer) { write_file("buffer", "tt0087803\x1fwatched\x1f\x1f") }
+      let(:buffer) { write_file("buffer", "tt0087803\x1fseen\x1f\x1f") }
 
       it "still replays it" do
-        expect { apply }.to change { marks_row("tt0087803") }.from(nil).to(["watched", nil])
+        expect { apply }.to change { marks_row("tt0087803") }.from(nil).to(["seen", nil])
       end
     end
 
@@ -538,11 +538,11 @@ RSpec.describe "bin/mdb-vet" do
     subject(:add) { mdb_run("mdb-vet", "--buf", "add", status, tconst, env: {"MDB_VET_BUFFER" => buffer}) }
 
     let(:buffer) { write_file("buf", "") }
-    let(:status) { "watched" }
+    let(:status) { "seen" }
     let(:tconst) { "tt0087803" }
 
     it "appends the verdict to the buffer" do
-      expect { add }.to change { File.read(buffer) }.from("").to("tt0087803\x1fwatched\x1f\x1f\n")
+      expect { add }.to change { File.read(buffer) }.from("").to("tt0087803\x1fseen\x1f\x1f\n")
     end
 
     context "when the status is watching on a movie" do
@@ -585,11 +585,11 @@ RSpec.describe "bin/mdb-vet" do
         [[ -n "${STUB_CAPTURE:-}" ]] && cp "$MDB_VET_FEED" "$STUB_CAPTURE"
         commit=$(printf '%s' "$*" | grep -o "touch '[^']*'" || true)
         case "${STUB_FZF:-discard}" in
-          verdict-commit) printf 'tt0087803\\x1fwatched\\x1f\\x1f\\n' >> "$MDB_VET_BUFFER"; eval "$commit" ;;
+          verdict-commit) printf 'tt0087803\\x1fseen\\x1f\\x1f\\n' >> "$MDB_VET_BUFFER"; eval "$commit" ;;
           bad-verdict)    printf 'tt0087803\\x1fwatching\\x1f\\x1f\\n' >> "$MDB_VET_BUFFER"; eval "$commit" ;;
           nomatch-commit) eval "$commit"; exit 1 ;;
           render-capture) "$STUB_VET" --render > "$STUB_CAPTURE" ;;
-          buf-render)     "$STUB_VET" --buf add watched tt0087803; "$STUB_VET" --render > "$STUB_CAPTURE" ;;
+          buf-render)     "$STUB_VET" --buf add seen tt0087803; "$STUB_VET" --render > "$STUB_CAPTURE" ;;
           binds)          printf '%s\n' "$@" > "$STUB_CAPTURE" ;;
           fail)           exit 2 ;;
         esac
@@ -607,10 +607,16 @@ RSpec.describe "bin/mdb-vet" do
                          encoding: "UTF-8")).to match(/i:execute-silent\(\S*mdb-vet --buf add interested \{2\}\)/)
       end
 
-      it "binds s to watching, which snapshots the season count" do
+      it "binds s to seen, which snapshots the season count" do
         session
         expect(File.read(capture,
-                         encoding: "UTF-8")).to match(/s:execute-silent\(\S*mdb-vet --buf add watching \{2\}\)/)
+                         encoding: "UTF-8")).to match(/s:execute-silent\(\S*mdb-vet --buf add seen \{2\}\)/)
+      end
+
+      it "binds w to watching" do
+        session
+        expect(File.read(capture,
+                         encoding: "UTF-8")).to match(/w:execute-silent\(\S*mdb-vet --buf add watching \{2\}\)/)
       end
 
       it "binds r to the autocomplete reject" do
@@ -648,7 +654,7 @@ RSpec.describe "bin/mdb-vet" do
       let(:mode) { "verdict-commit" }
 
       it "replays the buffer into the marks database" do
-        expect { session }.to change { marks_row("tt0087803") }.from(nil).to(["watched", nil])
+        expect { session }.to change { marks_row("tt0087803") }.from(nil).to(["seen", nil])
       end
     end
 
@@ -757,7 +763,7 @@ RSpec.describe "bin/mdb-vet" do
 
       it "shows the buffered verdict on reload" do
         session
-        expect(File.read(capture, encoding: "UTF-8").lines.first).to include("✓")
+        expect(File.read(capture, encoding: "UTF-8").lines.first).to include("[s]")
       end
     end
 

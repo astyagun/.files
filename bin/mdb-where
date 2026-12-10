@@ -15,9 +15,9 @@
 #   --min-votes N                num_votes >= N
 #   --title TEXT                 case-insensitive substring of primary_title
 #   --marked S1,S2               only titles marked with these statuses
-#                                (interested|watching|watched|rejected|any)
+#                                (interested|watching|seen|rejected|any)
 #   --new-season                 only series whose catalog outgrew the mark's
-#                                finished-seasons snapshot (watching/watched
+#                                finished-seasons snapshot (watching/seen
 #                                marks); output gains next_season
 #   --no-marked                  skip anything marked (not with --marked)
 #   --tconsts -                  restrict to tconsts read from stdin, one per
@@ -96,8 +96,8 @@ if [[ -n "$marked" ]]; then
     m=$(trim "$m")
     case "$m" in
       any) [[ ${#ms[@]} -eq 1 ]] || { echo "--marked any cannot be combined: $marked" >&2; exit 65; } ;;
-      interested|watching|watched|rejected) mark_in+="'$(sq "$m")'," ;;
-      *) echo "bad --marked status: $m (known: interested,watching,watched,rejected,any)" >&2; exit 65 ;;
+      interested|watching|seen|rejected) mark_in+="'$(sq "$m")'," ;;
+      *) echo "bad --marked status: $m (known: interested,watching,seen,rejected,any)" >&2; exit 65 ;;
     esac
   done
 fi
@@ -179,7 +179,7 @@ if [[ $new_season -eq 1 ]]; then
           WHERE CAST(j.key AS INTEGER) = s.seasons) = 1
         THEN s.seasons - 1 ELSE s.seasons END
       FROM series_stats s WHERE s.parent_tconst = t.tconst)"
-  where+=("(SELECT status FROM mk.marks WHERE tconst = t.tconst) IN ('watching','watched')
+  where+=("(SELECT status FROM mk.marks WHERE tconst = t.tconst) IN ('watching','seen')
            AND $mk_seasons IS NOT NULL AND $fin_seasons > $mk_seasons")
 fi
 

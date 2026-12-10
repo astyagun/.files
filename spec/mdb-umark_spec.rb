@@ -8,9 +8,9 @@ RSpec.describe "bin/mdb-umark" do
   let(:tconst) { "tt0087803" }
 
   it "removes the mark" do
-    mdb_run("mdb-mark", tconst, "watched")
+    mdb_run("mdb-mark", tconst, "seen")
 
-    expect { umark }.to change { marks_row(tconst) }.from(["watched", nil]).to(nil)
+    expect { umark }.to change { marks_row(tconst) }.from(["seen", nil]).to(nil)
   end
 
   it "exits 0 when the title carries no mark" do
@@ -18,11 +18,11 @@ RSpec.describe "bin/mdb-umark" do
   end
 
   it "removes several marks in one call" do
-    mdb_run("mdb-mark", tconst, "watched")
+    mdb_run("mdb-mark", tconst, "seen")
     mdb_run("mdb-mark", "tt0032138", "interested")
 
     expect { mdb_run("mdb-umark", tconst, "tt0032138") }
       .to change { [marks_row(tconst), marks_row("tt0032138")] }
-      .from([["watched", nil], ["interested", nil]]).to([nil, nil])
+      .from([["seen", nil], ["interested", nil]]).to([nil, nil])
   end
 end

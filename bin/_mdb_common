@@ -29,7 +29,7 @@ mdb_ensure_marks() {
   mkdir -p "$(dirname "$MDB_MARKS")"
   sqlite3 -cmd ".timeout 5000" "$MDB_MARKS" "CREATE TABLE IF NOT EXISTS marks(
     tconst TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK(status IN ('interested','watching','watched','rejected')),
+    status TEXT NOT NULL CHECK(status IN ('interested','watching','seen','rejected')),
     reason TEXT,
     seasons INTEGER,
     marked_at TEXT NOT NULL DEFAULT (datetime('now')));"

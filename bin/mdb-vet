@@ -11,8 +11,8 @@
 #
 # Usage: mdb-vet [feed-file]
 #
-# Keys:  ⌃N/⌃P or j/k move · Tab/i interested · s watching (series only) · w watched
-#        S/W like s/w but prompt for the finished-seasons count · r reject (autocomplete over
+# Keys:  ⌃N/⌃P or j/k move · Tab/i interested · w watching (series only) · s seen
+#        W/S like w/s but prompt for the finished-seasons count · r reject (autocomplete over
 #        the reasons in use, typing a word makes it new) · R reject + freshly typed word
 #        b open in browser (B pick the site) · u un-mark · / search (Enter/Esc back)
 #        q commit + leave · x discard + leave
@@ -80,7 +80,7 @@ feed_values() {   # $1=feed file; prints ('tt1',0,'payload'),... ; ord preserves
   done < "$1"
 }
 
-buf_values() {    # buffer file -> ('tt1','watched','reason',0),... ; never empty
+buf_values() {    # buffer file -> ('tt1','seen','reason',0),... ; never empty
   local id status reason o=0 body=""
   [[ -z "${1:-}" || -f "$1" ]] || { echo "mdb-vet: no such buffer: $1" >&2; return 1; }
   while IFS=$'\037' read -r id status reason seasons || [[ -n "$id" ]]; do
@@ -143,9 +143,9 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
   # the budget so columns stay aligned and no line reaches fzf's ellipsis
   rw=0
   while IFS=$'\x1f' read -r _ _ _ _ _ _ _ _ status reason seasons _; do
-    [[ "$status" == interested || "$status" == watching || "$status" == watched || "$status" == rejected ]] || continue
+    [[ "$status" == interested || "$status" == watching || "$status" == seen || "$status" == rejected ]] || continue
     (( ${#reason} > rw )) && rw=${#reason}
-    (( 3 + ${#seasons} > mw )) && mw=$(( 3 + ${#seasons} ))   # [✓12] = brackets + icon + digits
+    (( 3 + ${#seasons} > mw )) && mw=$(( 3 + ${#seasons} ))   # [s12] = brackets + status + digits
   done <<< "$out"
   (( rw > 24 )) && rw=24
   rsv=$(( rw > 0 ? rw + 1 : 0 ))
@@ -169,12 +169,12 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
     [[ -n "$id" ]] || continue
     case "$status" in
       interested) status=i ;; watching) status=w ;;
-      watched)    status=✓ ;; rejected)   status=r ;;
+      seen)       status=s ;; rejected)   status=r ;;
       *)          status=" " ;;
     esac
     case "$type" in
       movie) tshort=m ;; tvSeries) tshort=tv ;; tvMiniSeries) tshort=min ;;
-      tvSpecial) tshort=sp ;; tvShort) tshort=sh ;; video) tshort=v ;;
+      tvSpecial) tshort=sp ;; tvShort) tshort='sh' ;; video) tshort=v ;;
       *) tshort=${type:0:3} ;;
     esac
     mark_disp="[$status$seasons]"; pad_to mark_disp "$mw"
@@ -187,7 +187,7 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
     mkr="  "
     case "$status" in
       i) mkr="${fg_i}┃${rst} " ;;  w) mkr="${fg_w}┃${rst} " ;;
-      ✓) mkr="${fg_c}┃${rst} " ;;  r) mkr="${fg_r}┃${rst} " ;;
+      s) mkr="${fg_c}┃${rst} " ;;  r) mkr="${fg_r}┃${rst} " ;;
     esac
 
     mark=""; n=$((n+1))
@@ -252,7 +252,7 @@ buf_add() {  # $1=status $2=tconst [$3=seasons]
     mdb_is_ongoing "$2" || exit 0
   fi
   local seasons=${3-}
-  if [[ -z "$seasons" && ( "$1" == watching || "$1" == watched ) ]]; then
+  if [[ -z "$seasons" && ( "$1" == watching || "$1" == seen ) ]]; then
     seasons=$(finished_seasons "$2")   # silent snapshot: the count shows right after the keypress
   fi
   printf '%s\037%s\037\037%s\n' "$2" "$1" "$seasons" >> "$buf"   # \037: tab would collapse empty fields
@@ -262,11 +262,11 @@ open_title() {  # $1=tconst [$2=pick] — b/B: hand the title to the browser via
   local service=""
   if [[ "$2" == pick ]]; then
     # nested picker; the user's FZF_DEFAULT_OPTS is hostile territory as always
-    service=$(printf '%s\n' $MDB_OPEN_SERVICES | fzf --height 40% --reverse \
+    service=$(tr ' ' '\n' <<< "$MDB_OPEN_SERVICES" | fzf --height 40% --reverse \
       --prompt 'open at: ' --preview-window hidden --no-history) || return 0   # aborted = no open
     [[ -n "$service" ]] || return 0
   fi
-  mdb-open "$1" $service   # unquoted on purpose: empty service drops the arg
+  if [[ -n "$service" ]]; then mdb-open "$1" "$service"; else mdb-open "$1"; fi
 }
 
 prompt_seasons() {  # $1=status $2=tconst — W/S: ask for the count; Enter = all so far (buf_add snapshots)
@@ -288,6 +288,7 @@ reject() {   # prompt for one lowercase word on the tty fzf handed us
   { printf 'reject reason (one word, Enter = none): ' > /dev/tty; } 2>/dev/null || true
   { read -r word < /dev/tty; } 2>/dev/null || return 0   # aborted prompt = no verdict
   [[ "$word" == $'\e'* ]] && return 0   # Esc = abort the verdict, like the fzf pickers
+  # shellcheck disable=SC2018 # a-z IS the grammar: reasons are ASCII tokens
   word=$(printf '%s' "$word" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z' | cut -c1-32)
   [[ "$word" =~ $MDB_REASON_RE ]] || word=""
   printf '%s\037rejected\037%s\037\n' "$1" "$word" >> "$buf"
@@ -304,6 +305,7 @@ pick_reason() {   # $1=tconst — r: nested fzf over the vocabulary; a typed wor
         --prompt 'reject reason: ' --preview-window hidden --no-history) || rc=$?
   (( rc == 130 )) && return 0   # Esc aborts the verdict, not just the pick
   word=$(printf '%s\n' "$out" | tail -1)   # selection when picked, typed query when new
+  # shellcheck disable=SC2018 # a-z IS the grammar: reasons are ASCII tokens
   word=$(printf '%s' "$word" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z' | cut -c1-32)
   [[ "$word" =~ $MDB_REASON_RE ]] || return 0   # nothing usable = no verdict
   printf '%s\037rejected\037%s\037\n' "$1" "$word" >> "$buf"
@@ -325,7 +327,7 @@ apply() {    # replay the buffer in one transaction — last write per tconst wi
     [[ -z "$reason" || "$reason" =~ $MDB_REASON_RE ]] || { echo "buffer line $line_no: bad reason: $reason" >&2; return 65; }
     [[ -z "$reason" || "$status" == rejected ]] || { echo "buffer line $line_no: a reason only rides on rejected, not $status" >&2; return 65; }
     [[ -z "$seasons" || "$seasons" =~ ^[0-9]+$ ]] || { echo "buffer line $line_no: bad seasons: $seasons" >&2; return 65; }
-    case "$status" in interested|watched|rejected|u) ;;
+    case "$status" in interested|seen|rejected|u) ;;
       watching) mdb_is_ongoing "$id" || { echo "buffer line $line_no: watching on non-series $id" >&2; return 65; } ;;
       *) { echo "buffer line $line_no: bad status: $status" >&2; return 65; } ;;
     esac
@@ -334,8 +336,8 @@ apply() {    # replay the buffer in one transaction — last write per tconst wi
       sql+="DELETE FROM marks WHERE tconst = '$(sq "$id")';
 "
     else
-      [[ -n "$seasons" || ( "$status" != watching && "$status" != watched ) ]] || seasons=$(finished_seasons "$id")
-      [[ "$status" == watching || "$status" == watched ]] || seasons=""
+      [[ -n "$seasons" || ( "$status" != watching && "$status" != seen ) ]] || seasons=$(finished_seasons "$id")
+      [[ "$status" == watching || "$status" == seen ]] || seasons=""
       sql+="$(mdb_mark_upsert_sql "$id" "$status" "${reason-}" "$seasons")
 "
     fi
@@ -351,7 +353,7 @@ case "${1-}" in
   --render)  render "${MDB_VET_FEED:?}" "${MDB_VET_BUFFER:-}"; exit ;;
   --buf)
     case "${2-}" in
-      add)    [[ "${3-}" =~ ^(interested|watching|watched|rejected)$ && "${4-}" =~ ^tt[0-9]+$ ]] || exit 64
+      add)    [[ "${3-}" =~ ^(interested|watching|seen|rejected)$ && "${4-}" =~ ^tt[0-9]+$ ]] || exit 64
               [[ -z "${5-}" || "${5-}" =~ ^[0-9]+$ ]] || exit 64
               buf_add "$3" "$4" "${5-}"; exit ;;
       unmark) [[ "${3-}" =~ ^tt[0-9]+$ ]] || exit 64
@@ -360,7 +362,7 @@ case "${1-}" in
     esac ;;
   --reject)  [[ "${2-}" =~ ^tt[0-9]+$ ]] || exit 64; reject "$2"; exit ;;
   --reject-pick) [[ "${2-}" =~ ^tt[0-9]+$ ]] || exit 64; pick_reason "$2"; exit ;;
-  --seasons) [[ "${2-}" =~ ^tt[0-9]+$ && "${3-}" =~ ^(watching|watched)$ ]] || exit 64
+  --seasons) [[ "${2-}" =~ ^tt[0-9]+$ && "${3-}" =~ ^(watching|seen)$ ]] || exit 64
              prompt_seasons "$3" "$2"; exit ;;
   --open)    [[ "${2-}" =~ ^tt[0-9]+$ && ( $# -eq 2 || "${3-}" == pick ) ]] || exit 64
              open_title "$2" "${3-}"; exit ;;
@@ -426,18 +428,18 @@ fzf --no-input \
   --preview "" \
   --preview-window hidden \
   --no-history \
-  --header $'⌃N/⌃P or j/k move · Tab/i interested · s/S watching · w/W watched (caps ask seasons) · r reject (pick/type) · R new word · b open (B choose site)\nu un-mark · / search (Enter back · Esc clear) · q COMMIT · x discard' \
+  --header $'⌃N/⌃P or j/k move · Tab/i interested · w/W watching · s/S seen (caps ask seasons) · r reject (pick/type) · R new word · b open (B choose site)\nu un-mark · / search (Enter back · Esc clear) · q COMMIT · x discard' \
   --bind "j:down" \
   --bind "k:up" \
   --bind "tab:execute-silent($V --buf add interested {2})+reload($V --render)" \
   --bind "i:execute-silent($V --buf add interested {2})+reload($V --render)" \
-  --bind "w:execute-silent($V --buf add watched {2})+reload($V --render)" \
-  --bind "s:execute-silent($V --buf add watching {2})+reload($V --render)" \
+  --bind "w:execute-silent($V --buf add watching {2})+reload($V --render)" \
+  --bind "s:execute-silent($V --buf add seen {2})+reload($V --render)" \
   --bind "r:execute($V --reject-pick {2})+reload($V --render)" \
   --bind "R:execute($V --reject {2})+reload($V --render)" \
   --bind "u:execute-silent($V --buf unmark {2})+reload($V --render)" \
-  --bind "W:execute($V --seasons {2} watched)+reload($V --render)" \
-  --bind "S:execute($V --seasons {2} watching)+reload($V --render)" \
+  --bind "W:execute($V --seasons {2} watching)+reload($V --render)" \
+  --bind "S:execute($V --seasons {2} seen)+reload($V --render)" \
   --bind "b:execute($V --open {2})" \
   --bind "B:execute($V --open {2} pick)" \
   --bind "start:reload($V --render)" \

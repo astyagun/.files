@@ -32,11 +32,11 @@ RSpec.describe "bin/mdb-where" do
 
   example_group "the mark column" do
     context "when a series mark carries a seasons snapshot" do
-      before { mdb_run("mdb-mark", "tt1111111", "watched", "--seasons", "3") }
+      before { mdb_run("mdb-mark", "tt1111111", "seen", "--seasons", "3") }
 
       it "surfaces the season count" do
         expect(mdb_run("mdb-where", "--fields", "tconst,mark", "--format", "table").output)
-          .to include("watched:3")
+          .to include("seen:3")
       end
     end
 
@@ -53,8 +53,8 @@ RSpec.describe "bin/mdb-where" do
   describe "--new-season" do
     let(:args) { ["--new-season"] }
 
-    context "when a watched mark trails the catalog" do
-      before { mdb_run("mdb-mark", "tt1111111", "watched", "--seasons", "1") }
+    context "when a seen mark trails the catalog" do
+      before { mdb_run("mdb-mark", "tt1111111", "seen", "--seasons", "1") }
 
       it "lists the title" do
         expect(where.tconsts).to eq %w[tt1111111]
@@ -66,7 +66,7 @@ RSpec.describe "bin/mdb-where" do
     end
 
     context "when the trailing season has one announced episode" do
-      before { mdb_run("mdb-mark", "tt5555555", "watched", "--seasons", "2") }
+      before { mdb_run("mdb-mark", "tt5555555", "seen", "--seasons", "2") }
 
       it "does not fire — the announced season is not finished" do
         expect(where.tconsts).to eq []
@@ -76,7 +76,7 @@ RSpec.describe "bin/mdb-where" do
     context "when next_season was already selected explicitly" do
       let(:args) { ["--new-season", "--fields", "tconst,next_season"] }
 
-      before { mdb_run("mdb-mark", "tt1111111", "watched", "--seasons", "1") }
+      before { mdb_run("mdb-mark", "tt1111111", "seen", "--seasons", "1") }
 
       it "names the field once" do
         expect(where.output.lines.first.scan("next_season").size).to eq 1
@@ -84,7 +84,7 @@ RSpec.describe "bin/mdb-where" do
     end
 
     context "when the mark is current" do
-      before { mdb_run("mdb-mark", "tt1111111", "watched", "--seasons", "2") }
+      before { mdb_run("mdb-mark", "tt1111111", "seen", "--seasons", "2") }
 
       it { expect(where.tconsts).to be_empty }
     end
@@ -96,7 +96,7 @@ RSpec.describe "bin/mdb-where" do
     end
 
     context "when the mark carries no seasons" do
-      before { mdb_run("mdb-mark", "tt0087803", "watched") } # a movie: seasons stay NULL
+      before { mdb_run("mdb-mark", "tt0087803", "seen") } # a movie: seasons stay NULL
 
       it { expect(where.tconsts).to be_empty }
     end
@@ -307,10 +307,10 @@ RSpec.describe "bin/mdb-where" do
   end
 
   context "when a title is marked" do
-    before { mdb_run("mdb-mark", "tt0087803", "watched") }
+    before { mdb_run("mdb-mark", "tt0087803", "seen") }
 
-    context "with --marked watched" do
-      let(:args) { ["--marked", "watched"] }
+    context "with --marked seen" do
+      let(:args) { ["--marked", "seen"] }
 
       it "keeps only the marked titles" do
         expect(where.tconsts).to eq %w[tt0087803]
@@ -332,7 +332,7 @@ RSpec.describe "bin/mdb-where" do
     end
 
     context "when --marked holds an empty element" do
-      let(:args) { ["--marked", "watched,"] }
+      let(:args) { ["--marked", "seen,"] }
 
       it { is_expected.to have_exit_status(65) }
     end
@@ -344,7 +344,7 @@ RSpec.describe "bin/mdb-where" do
     end
 
     context "when --marked and --no-marked are both given" do
-      let(:args) { ["--marked", "watched", "--no-marked"] }
+      let(:args) { ["--marked", "seen", "--no-marked"] }
 
       it { is_expected.to have_exit_status(65) }
     end
@@ -362,7 +362,7 @@ RSpec.describe "bin/mdb-where" do
 
       it "reports the mark as an object" do
         marked = where.json.find { |row| row["tconst"] == "tt0087803" }
-        expect(marked.fetch("mark")).to eq("status" => "watched", "reason" => nil, "seasons" => nil)
+        expect(marked.fetch("mark")).to eq("status" => "seen", "reason" => nil, "seasons" => nil)
       end
     end
   end
