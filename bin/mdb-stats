@@ -2,20 +2,30 @@
 # mdb-stats — catalog overview: row counts, sizes, source freshness,
 # and the type & genre distributions.
 #
-# Usage: mdb-stats [--format jsonl|table]
+# Usage: mdb-stats [--format jsonl|table] [--section NAME]...
 #   --format jsonl|table  default: table on a terminal, jsonl when piped
+#   --section NAME        show only this section (repeatable):
+#                         db | count | source | type | genre | reason
 #
-# JSONL rows are tagged: {"section":"db"|"count"|"source"|"type"|"genre", ...}
+# JSONL rows are tagged: {"section":"db"|"count"|"source"|"type"|"genre"|"reason", ...}
+# The reason section is the marks vocabulary with counts — reuse existing tokens
+# before inventing synonyms.
 set -euo pipefail
 source "$(dirname "$0")/_mdb_common"
 cache="$MDB_CACHE"
 db="$MDB_DB"
 
-format=""
+format="" sections=""
+want() { [[ -z "$sections" || " $sections " == *" $1 "* ]]; }   # no --section = everything
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) mdb_help; exit 0 ;;
     --format) format=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --section) sec=$(mdb_val "$1" "${2-}"); shift 2
+      case " db count source type genre reason " in
+        *" $sec "*) sections+=" $sec" ;;
+        *) echo "unknown section: $sec" >&2; exit 64 ;;
+      esac ;;
     *) echo "unknown arg: $1" >&2; exit 64 ;;
   esac
 done
@@ -40,42 +50,71 @@ SELECT 'titles=' || COUNT(*) FROM titles
 UNION ALL SELECT 'genres=' || COUNT(*) FROM genres
 UNION ALL SELECT 'series_with_episodes=' || COUNT(*) FROM series_stats;")
 
+reasons_tail="WHERE reason IS NOT NULL AND reason != '' GROUP BY reason ORDER BY COUNT(*) DESC, reason;"
+reasons_sql="SELECT reason, COUNT(*) FROM marks $reasons_tail"
+
 if [[ "$format" == table ]]; then
-  printf 'catalog  %s  (%s, built %s)\n' "$db" "$(size "$db")" "$(mtime "$db")"
-  printf '  %s\n' "${counts//$'\n'/$'\n'  }"
-  echo
-  echo "sources (fetched)"
-  for f in "$cache"/title.*.tsv.gz; do
-    [[ -e "$f" ]] || continue
-    printf '  %-22s %s\n' "$(basename "$f")" "$(mtime "$f")"
-  done
-  echo
-  echo "types"
-  sqlite3 -noheader -column "$db" "
-  SELECT type, COUNT(*) FROM titles GROUP BY type ORDER BY COUNT(*) DESC;" | sed 's/[[:space:]]*$//;s/^/  /'
-  echo
-  echo "genres"
-  sqlite3 -noheader -column "$db" "
-  SELECT g.name, COUNT(gt.title_id)
-  FROM genres g LEFT JOIN genres_titles gt ON gt.genre_id = g.id
-  GROUP BY g.id ORDER BY g.name;" | sed 's/[[:space:]]*$//;s/^/  /'
+  want db && printf 'catalog  %s  (%s, built %s)\n' "$db" "$(size "$db")" "$(mtime "$db")"
+  if want count; then
+    printf '  %s\n' "${counts//$'\n'/$'\n'  }"
+    echo
+  fi
+  if want source; then
+    echo "sources (fetched)"
+    for f in "$cache"/title.*.tsv.gz; do
+      [[ -e "$f" ]] || continue
+      printf '  %-22s %s\n' "$(basename "$f")" "$(mtime "$f")"
+    done
+    echo
+  fi
+  if want type; then
+    echo "types"
+    sqlite3 -noheader -column "$db" "
+    SELECT type, COUNT(*) FROM titles GROUP BY type ORDER BY COUNT(*) DESC, type;" | sed 's/[[:space:]]*$//;s/^/  /'
+    echo
+  fi
+  if want genre; then
+    echo "genres"
+    sqlite3 -noheader -column "$db" "
+    SELECT g.name, COUNT(gt.title_id)
+    FROM genres g LEFT JOIN genres_titles gt ON gt.genre_id = g.id
+    GROUP BY g.id ORDER BY g.name;" | sed 's/[[:space:]]*$//;s/^/  /'
+  fi
+  if want reason && [[ -f "$MDB_MARKS" ]]; then
+    echo
+    echo "reasons in use"
+    sqlite3 -noheader -column "$MDB_MARKS" "$reasons_sql" | sed 's/[[:space:]]*$//;s/^/  /'
+  fi
 else
-  sqlite3 :memory: "SELECT json_object('section','db','path','$(sq "$db")',
+  want db && sqlite3 :memory: "SELECT json_object('section','db','path','$(sq "$db")',
     'size',NULLIF(NULLIF('$(size "$db")',''),'?'),
     'built',NULLIF('$(sq "$(mtime "$db")")','?'));"
-  while IFS='=' read -r k v; do
-    printf '{"section":"count","name":"%s","count":%s}\n' "$k" "$v"
-  done <<<"$counts"
-  for f in "$cache"/title.*.tsv.gz; do
-    [[ -e "$f" ]] || continue
-    sqlite3 :memory: "SELECT json_object('section','source','file','$(sq "$(basename "$f")")',
-      'fetched',NULLIF('$(sq "$(mtime "$f")")','?'));"
-  done
-  sqlite3 -list "$db" "
-  SELECT json_object('section','type','name',type,'count',COUNT(*))
-  FROM titles GROUP BY type ORDER BY COUNT(*) DESC;"
-  sqlite3 -list "$db" "
-  SELECT json_object('section','genre','name',g.name,'count',COUNT(gt.title_id))
-  FROM genres g LEFT JOIN genres_titles gt ON gt.genre_id = g.id
-  GROUP BY g.id ORDER BY g.name;"
+  if want count; then
+    while IFS='=' read -r k v; do
+      printf '{"section":"count","name":"%s","count":%s}\n' "$k" "$v"
+    done <<<"$counts"
+  fi
+  if want source; then
+    for f in "$cache"/title.*.tsv.gz; do
+      [[ -e "$f" ]] || continue
+      sqlite3 :memory: "SELECT json_object('section','source','file','$(sq "$(basename "$f")")',
+        'fetched',NULLIF('$(sq "$(mtime "$f")")','?'));"
+    done
+  fi
+  if want type; then
+    sqlite3 -list "$db" "
+    SELECT json_object('section','type','name',type,'count',COUNT(*))
+    FROM titles GROUP BY type ORDER BY COUNT(*) DESC, type;"
+  fi
+  if want genre; then
+    sqlite3 -list "$db" "
+    SELECT json_object('section','genre','name',g.name,'count',COUNT(gt.title_id))
+    FROM genres g LEFT JOIN genres_titles gt ON gt.genre_id = g.id
+    GROUP BY g.id ORDER BY g.name;"
+  fi
+  if want reason && [[ -f "$MDB_MARKS" ]]; then
+    sqlite3 -list "$MDB_MARKS" "
+    SELECT json_object('section','reason','name',reason,'count',COUNT(*))
+    FROM marks $reasons_tail"
+  fi
 fi

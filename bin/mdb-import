@@ -4,6 +4,8 @@
 #
 # Input : ~/.cache/mdb/title.{basics,ratings,episode}.tsv.gz  (see mdb-fetch)
 # Output: ~/.cache/mdb/catalog.sqlite  (atomic: built in temp, moved at the end)
+#
+# Usage: mdb-import     (no args)
 set -euo pipefail
 source "$(dirname "$0")/_mdb_common"
 

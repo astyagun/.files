@@ -2,8 +2,10 @@
 #   source "$(dirname "$0")/_mdb_common"
 # Definitions only: no side effects, no set, no execution.
 
-MDB_CACHE="$HOME/.cache/mdb"
-MDB_DB="$MDB_CACHE/catalog.sqlite"
+MDB_CACHE="${MDB_CACHE:-$HOME/.cache/mdb}"
+MDB_DB="${MDB_DB:-$MDB_CACHE/catalog.sqlite}"
+MDB_MARKS="${MDB_MARKS:-$HOME/.local/share/mdb/marks.sqlite}"
+export MDB_CACHE MDB_DB MDB_MARKS   # fzf execute() children re-source this file; overrides must survive
 
 mdb_help() { awk 'NR>1{if(!/^#/)exit; sub(/^# ?/,"");print}' "$0"; }
 
@@ -22,6 +24,53 @@ mdb_pick_format() {
 
 sq() { printf "%s" "${1//\'/\'\'}"; }   # escape single quotes for SQL
 
+# Personal marks live in their own DB (state, not cache — never rebuilt).
+mdb_ensure_marks() {
+  mkdir -p "$(dirname "$MDB_MARKS")"
+  sqlite3 -cmd ".timeout 5000" "$MDB_MARKS" "CREATE TABLE IF NOT EXISTS marks(
+    tconst TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK(status IN ('interested','watching','watched','rejected')),
+    reason TEXT,
+    seasons INTEGER,
+    marked_at TEXT NOT NULL DEFAULT (datetime('now')));"
+}
+
+MDB_REASON_RE='^[a-z]{1,32}$'   # the marks.reason grammar (no DB CHECK exists; this IS the schema):
+                                # one lowercase word; reasons only ride on rejected
+
+# The "watching is for ongoing media" rule, shared by mdb-mark and mdb-vet.
+mdb_is_ongoing() {   # tconst
+  local type
+  type=$(sqlite3 "$MDB_DB" "SELECT type FROM titles WHERE tconst = '$(sq "$1")';")
+  [[ "$type" == tvSeries || "$type" == tvMiniSeries ]]
+}
+
+# One mark upsert statement (mdb-mark and mdb-vet's apply share the semantics).
+mdb_mark_upsert_sql() {   # tconst status reason seasons ('' for NULL)
+  printf "INSERT INTO marks(tconst, status, reason, seasons) VALUES ('%s', '%s', NULLIF('%s',''), NULLIF('%s','')) ON CONFLICT(tconst) DO UPDATE SET status = excluded.status, reason = excluded.reason, seasons = excluded.seasons, marked_at = datetime('now');" \
+    "$(sq "$1")" "$(sq "$2")" "$(sq "$3")" "$(sq "$4")"
+}
+
+# Finished seasons of a series: the trailing IMDb season counts as unfinished only
+# when it has exactly 1 episode (announced, like MobLand's s03); every other shape
+# makes no claim. Empty output for movies / no series_stats.
+finished_seasons() {   # tconst -> N
+  local row s last min
+  mdb_require_catalog
+  row=$(printf '%s\n' "SELECT s.seasons,
+      (SELECT CAST(j.value AS INTEGER) FROM json_each(s.episodes_per_season) j
+        WHERE CAST(j.key AS INTEGER) = s.seasons),
+      (SELECT MIN(CAST(j.value AS INTEGER)) FROM json_each(s.episodes_per_season) j
+        WHERE CAST(j.key AS INTEGER) < s.seasons)
+    FROM series_stats s WHERE parent_tconst = '$(sq "$1")';" | sqlite3 -list "$MDB_DB")
+  [[ -n "$row" ]] || return 0
+  IFS='|' read -r s last min <<< "$row"
+  if [[ -n "$min" && $s -ge 2 && $last -eq 1 ]]; then echo $((s - 1)); else echo "$s"; fi
+}
+
+# Attaches the marks DB as `mk` inside a catalog connection.
+MDB_ATTACH="ATTACH '$(sq "$MDB_MARKS")' AS mk;"
+
 trim() {  # strip surrounding whitespace (bash 3.2 compatible)
   local v="$1"
   v="${v#"${v%%[![:space:]]*}"}"
@@ -36,6 +85,13 @@ mdb_val() {
   [[ -n "${2-}" ]] || { echo "$1 requires a value" >&2; exit 64; }
   printf '%s' "$2"
 }
+
+# Services mdb-open knows; the picker in mdb-vet and the validation in
+# mdb-open both read this list.
+MDB_OPEN_SERVICES="imdb wikipedia tmdb kinopoisk rottentomatoes anilist rutracker tpb"
+
+# The full field vocabulary; the case labels below must match it.
+MDB_FIELD_NAMES="tconst,type,is_adult,primary_title,original_title,start_year,end_year,runtime_minutes,avg_rating,num_votes,genres,series_stats,mark,next_season"
 
 # mdb_build_fields field... — translate --fields names into SQL fragments.
 # Sets MDB_JSON_ARGS (json_object args) and MDB_TABLE_COLS (column aliases).
@@ -67,7 +123,15 @@ mdb_build_fields() {
             WHERE parent_tconst = t.tconst),
           (SELECT seasons || 'S ' || episodes || 'E' FROM series_stats WHERE parent_tconst = t.tconst)
         ) AS series_stats, " ;;
-      *) echo "bad --field: $f" >&2; exit 65 ;;
+      mark)
+        MDB_JSON_ARGS+="'mark', (SELECT json_object('status', status, 'reason', reason, 'seasons', seasons)
+                       FROM mk.marks WHERE tconst = t.tconst), "
+        MDB_TABLE_COLS+="(SELECT status || COALESCE(':' || seasons, '') || COALESCE(':' || reason, '')
+                       FROM mk.marks WHERE tconst = t.tconst) AS mark, " ;;
+      next_season)
+        MDB_JSON_ARGS+="'next_season', (SELECT seasons + 1 FROM mk.marks WHERE tconst = t.tconst), "
+        MDB_TABLE_COLS+="(SELECT seasons + 1 FROM mk.marks WHERE tconst = t.tconst) AS next_season, " ;;
+      *) echo "bad --field: $f (known: $MDB_FIELD_NAMES)" >&2; exit 65 ;;
     esac
   done
   MDB_JSON_ARGS=${MDB_JSON_ARGS%, }

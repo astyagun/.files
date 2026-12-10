@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# mdb-umark — remove marks from titles. Idempotent: unmarked tconsts are fine.
+#
+# Usage: mdb-umark <tconst>...
+set -euo pipefail
+source "$(dirname "$0")/_mdb_common"
+
+[[ "${1-}" != "-h" && "${1-}" != "--help" ]] || { mdb_help; exit 0; }
+[[ $# -ge 1 ]] || { echo "usage: mdb-umark <tconst>..." >&2; exit 64; }
+for id in "$@"; do
+  [[ "$id" =~ ^tt[0-9]+$ ]] || { echo "bad tconst: $id" >&2; exit 65; }
+done
+
+mdb_ensure_marks
+in_list=""
+for id in "$@"; do in_list+="'$id',"; done
+sqlite3 -cmd ".timeout 5000" "$MDB_MARKS" "DELETE FROM marks WHERE tconst IN (${in_list%,});"

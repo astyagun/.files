@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # mdb-where — filter the catalog, one JSON object per line (JSONL).
-# Rows have the same shape as mdb-find output.
+# Rows share mdb-find's field names; defaults add mark (and next_season with --new-season).
 #
 # Usage: mdb-where [filters] [ordering] [paging]
 #   --type movie,tvSeries        title types; comma list = any of (OR)
@@ -14,6 +14,15 @@
 #   --min-rating R               avg_rating >= R
 #   --min-votes N                num_votes >= N
 #   --title TEXT                 case-insensitive substring of primary_title
+#   --marked S1,S2               only titles marked with these statuses
+#                                (interested|watching|watched|rejected|any)
+#   --new-season                 only series whose catalog outgrew the mark's
+#                                finished-seasons snapshot (watching/watched
+#                                marks); output gains next_season
+#   --no-marked                  skip anything marked (not with --marked)
+#   --tconsts -                  restrict to tconsts read from stdin, one per
+#                                line (order still decided by --sort; default
+#                                --limit becomes the number of ids given)
 #   --sort rating|votes|year     default: rating
 #   --order desc|asc             default: desc
 #   --limit N                    default: 20
@@ -21,7 +30,7 @@
 #   --fields a,b,c               subset of: tconst,type,is_adult,primary_title,
 #                                original_title,start_year,end_year,
 #                                runtime_minutes,avg_rating,num_votes,
-#                                genres,series_stats
+#                                genres,series_stats,mark,next_season
 #   --format jsonl|table         default: table on a terminal, jsonl when piped
 set -euo pipefail
 source "$(dirname "$0")/_mdb_common"
@@ -29,7 +38,8 @@ source "$(dirname "$0")/_mdb_common"
 types=""
 declare -a genre_groups=()
 year_exact="" year_from="" year_to="" min_rating="" min_votes="" title=""
-sort=rating order=desc limit=20 offset=0
+marked="" no_marked=0 tconsts="" n_tconsts=0 new_season=0
+sort=rating order=desc limit="" offset=0
 fields="" format=""
 
 while [[ $# -gt 0 ]]; do
@@ -43,6 +53,20 @@ while [[ $# -gt 0 ]]; do
     --min-rating) min_rating=$(mdb_val "$1" "${2-}"); shift 2 ;;
     --min-votes)  min_votes=$(mdb_val "$1" "${2-}"); shift 2 ;;
     --title)      title=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --marked)     marked=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --no-marked)  no_marked=1; shift ;;
+    --new-season) new_season=1; shift ;;
+    --tconsts)    [[ -t 0 ]] && { echo "--tconsts -: nothing on stdin" >&2; exit 64; }
+                  [[ "$(mdb_val "$1" "${2-}")" == - ]] || { echo "--tconsts only accepts - (stdin)" >&2; exit 64; }
+                  while IFS= read -r line || [[ -n "$line" ]]; do
+                    line=${line//[[:space:]]/}   # ids are whitespace-free; no fork per line
+                    [[ -z "$line" ]] && continue
+                    [[ "$line" =~ ^tt[0-9]+$ ]] || { echo "bad tconst from stdin: $line" >&2; exit 65; }
+                    [[ " $tconsts " == *" $line "* ]] && continue   # IN-list dedups; count must agree
+                    tconsts+="$line "; n_tconsts=$((n_tconsts+1))
+                  done
+                  [[ -n "$tconsts" ]] || { echo "--tconsts: no tconsts on stdin" >&2; exit 64; }
+                  shift 2 ;;
     --sort)       sort=$(mdb_val "$1" "${2-}"); shift 2 ;;
     --order)      order=$(mdb_val "$1" "${2-}"); shift 2 ;;
     --limit)      limit=$(mdb_val "$1" "${2-}"); shift 2 ;;
@@ -56,21 +80,40 @@ done
 for v in "$year_exact" "$year_from" "$year_to" "$min_votes" "$limit" "$offset"; do
   [[ -z "$v" || "$v" =~ ^[0-9]+$ ]] || { echo "not a number: $v" >&2; exit 65; }
 done
+if [[ -n "$tconsts" && -z "$limit" ]]; then
+  limit=$n_tconsts   # an id-set read-back returns the set, not a top-20
+elif [[ -z "$limit" ]]; then limit=20; fi
 [[ -z "$year_exact" || -z "$year_from$year_to" ]] || { echo "--year is a single year; use --year-from/--year-to for a range, not both" >&2; exit 65; }
 [[ -z "$min_rating" || "$min_rating" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "not a number: $min_rating" >&2; exit 65; }
 case "$sort"  in rating) sort=avg_rating;; votes) sort=num_votes;; year) sort=start_year;; *) echo "bad --sort: $sort" >&2; exit 65;; esac
 case "$order" in desc|asc) ;; *) echo "bad --order: $order" >&2; exit 65;; esac
+[[ $no_marked -eq 0 || -z "$marked" ]] || { echo "--marked and --no-marked are mutually exclusive" >&2; exit 65; }
+if [[ -n "$marked" ]]; then
+  [[ ! "$marked" =~ (^|,)[[:space:]]*(,|$) ]] || { echo "empty --marked element: $marked" >&2; exit 65; }
+  IFS=',' read -ra ms <<< "$marked"
+  mark_in=""
+  for m in "${ms[@]}"; do
+    m=$(trim "$m")
+    case "$m" in
+      any) [[ ${#ms[@]} -eq 1 ]] || { echo "--marked any cannot be combined: $marked" >&2; exit 65; } ;;
+      interested|watching|watched|rejected) mark_in+="'$(sq "$m")'," ;;
+      *) echo "bad --marked status: $m (known: interested,watching,watched,rejected,any)" >&2; exit 65 ;;
+    esac
+  done
+fi
 mdb_require_catalog
+mdb_ensure_marks
 mdb_pick_format
 
 # Field selection: name -> JSON fragment / table column expression.
 if [[ -z "$fields" ]]; then
   if [[ "$format" == table ]]; then
-    fields=tconst,type,primary_title,start_year,avg_rating,num_votes,genres,series_stats
+    fields=tconst,type,primary_title,start_year,avg_rating,num_votes,genres,series_stats,mark
   else
-    fields=tconst,type,primary_title,original_title,start_year,end_year,runtime_minutes,avg_rating,num_votes,genres,series_stats
+    fields=tconst,type,primary_title,original_title,start_year,end_year,avg_rating,num_votes,genres,series_stats,mark
   fi
 fi
+[[ $new_season -eq 0 || ",$fields," == *,next_season,* ]] || fields+="${fields:+,}next_season"
 IFS=',' read -ra fs <<< "$fields"
 mdb_build_fields "${fs[@]}"
 
@@ -119,6 +162,33 @@ if [[ -n "$title" ]]; then
   where+=("t.primary_title LIKE '%$(sq "$esc")%' ESCAPE '\\'")
 fi
 
+if [[ -n "$marked" ]]; then
+  if [[ "$(trim "${ms[0]}")" == any ]]; then
+    where+=("EXISTS (SELECT 1 FROM mk.marks WHERE tconst = t.tconst)")
+  else
+    where+=("EXISTS (SELECT 1 FROM mk.marks WHERE tconst = t.tconst AND status IN (${mark_in%,}))")
+  fi
+fi
+[[ $no_marked -eq 0 ]] || where+=("NOT EXISTS (SELECT 1 FROM mk.marks WHERE tconst = t.tconst)")
+if [[ $new_season -eq 1 ]]; then
+  # finished seasons in SQL: the trailing season counts as unfinished only when it
+  # has exactly 1 episode (announced); mirrors finished_seasons() in _mdb_common
+  mk_seasons="(SELECT seasons FROM mk.marks WHERE tconst = t.tconst)"
+  fin_seasons="(SELECT CASE WHEN s.seasons >= 2 AND
+        (SELECT CAST(j.value AS INTEGER) FROM json_each(s.episodes_per_season) j
+          WHERE CAST(j.key AS INTEGER) = s.seasons) = 1
+        THEN s.seasons - 1 ELSE s.seasons END
+      FROM series_stats s WHERE s.parent_tconst = t.tconst)"
+  where+=("(SELECT status FROM mk.marks WHERE tconst = t.tconst) IN ('watching','watched')
+           AND $mk_seasons IS NOT NULL AND $fin_seasons > $mk_seasons")
+fi
+
+if [[ -n "$tconsts" ]]; then
+  in_list=""
+  for id in $tconsts; do in_list+="'$id',"; done
+  where+=("t.tconst IN (${in_list%,})")
+fi
+
 sql_where=""
 if [[ ${#where[@]} -gt 0 ]]; then
   joined=""
@@ -126,18 +196,18 @@ if [[ ${#where[@]} -gt 0 ]]; then
   sql_where="WHERE $joined"
 fi
 
-if [[ "$format" == table ]]; then
-  sqlite3 -header -column "$MDB_DB" "
-SELECT $MDB_TABLE_COLS
-FROM titles t
-$sql_where
-ORDER BY $sort $order, t.tconst
-LIMIT $limit OFFSET $offset;" | sed 's/[[:space:]]*$//'
-else
-  sqlite3 -list "$MDB_DB" "
-SELECT json_object($MDB_JSON_ARGS)
+# SQL goes through stdin: big --tconsts IN-lists exceed Linux's 128K per-arg cap
+sel=$MDB_TABLE_COLS
+[[ "$format" == jsonl ]] && sel="json_object($MDB_JSON_ARGS)"
+sql="
+$MDB_ATTACH
+SELECT $sel
 FROM titles t
 $sql_where
 ORDER BY $sort $order, t.tconst
 LIMIT $limit OFFSET $offset;"
+if [[ "$format" == table ]]; then
+  printf '%s\n' "$sql" | sqlite3 -header -column "$MDB_DB" | sed 's/[[:space:]]*$//'
+else
+  printf '%s\n' "$sql" | sqlite3 -list "$MDB_DB"
 fi

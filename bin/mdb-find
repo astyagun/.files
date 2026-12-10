@@ -5,7 +5,8 @@
 # Usage: mdb-find tt0111161 [--fields a,b,c] [--format jsonl|table]
 #   --fields a,b,c       subset of: tconst,type,is_adult,primary_title,
 #                        original_title,start_year,end_year,runtime_minutes,
-#                        avg_rating,num_votes,genres,series_stats
+#                        avg_rating,num_votes,genres,series_stats,mark,
+#                        next_season
 #   --format jsonl|table default: table on a terminal, jsonl when piped
 set -euo pipefail
 source "$(dirname "$0")/_mdb_common"
@@ -23,6 +24,7 @@ done
 [[ -n "$id" ]] || { echo "usage: mdb-find <tconst> [--fields a,b,c] [--format jsonl|table]" >&2; exit 64; }
 [[ "$id" =~ ^tt[0-9]+$ ]] || { echo "bad tconst: $id" >&2; exit 65; }
 mdb_require_catalog
+mdb_ensure_marks
 mdb_pick_format
 
 if [[ -z "$fields" ]]; then
@@ -33,15 +35,17 @@ mdb_build_fields "${fs[@]}"
 
 # not found must mean "no such title", not "catalog unreadable": run sqlite
 # outside a pipe so a DB error aborts here instead of masquerading as a miss.
-found=$(sqlite3 "$MDB_DB" "SELECT 1 FROM titles t WHERE t.tconst = '$id';")
+found=$(sqlite3 "$MDB_DB" "$MDB_ATTACH SELECT 1 FROM titles t WHERE t.tconst = '$id';")
 [[ -n "$found" ]] || { echo "not found: $id" >&2; exit 1; }
 
 if [[ "$format" == table ]]; then
   sqlite3 -header -column "$MDB_DB" "
+$MDB_ATTACH
 SELECT $MDB_TABLE_COLS
 FROM titles t WHERE t.tconst = '$id';" | sed 's/[[:space:]]*$//'
 else
   sqlite3 -list "$MDB_DB" "
+$MDB_ATTACH
 SELECT json_object($MDB_JSON_ARGS)
 FROM titles t WHERE t.tconst = '$id';"
 fi

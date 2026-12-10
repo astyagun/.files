@@ -31,10 +31,7 @@ set -- "${args[@]+"${args[@]}"}"
 
 id="${1:-}"; service="${2:-imdb}"
 [[ "$id" =~ ^tt[0-9]+$ ]] || { echo "bad tconst: $id" >&2; exit 65; }
-case "$service" in
-  imdb|wikipedia|tmdb|kinopoisk|rottentomatoes|anilist|rutracker|tpb) ;;
-  *) echo "bad service: $service" >&2; exit 65 ;;
-esac
+[[ " $MDB_OPEN_SERVICES " == *" $service "* ]] || { echo "bad service: $service (known: $MDB_OPEN_SERVICES)" >&2; exit 65; }
 
 url="https://www.imdb.com/title/$id/"
 

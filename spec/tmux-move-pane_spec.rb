@@ -1,4 +1,3 @@
-# rubocop:disable Naming/FileName, RSpec/DescribeClass
 # The file is named after the script it runs, and a script is not a class.
 # frozen_string_literal: true
 
@@ -412,5 +411,3 @@ RSpec.describe "bin/tmux-move-pane" do
     end
   end
 end
-
-# rubocop:enable Naming/FileName, RSpec/DescribeClass

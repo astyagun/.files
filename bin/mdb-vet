@@ -1,0 +1,460 @@
+#!/usr/bin/env bash
+# mdb-vet — mark a feed of titles interactively (fzf wrapper).
+#
+# Feed: TSV, col1 = tconst, rest = free-form payload (ignored).
+# Input: mdb-vet [file]; piped stdin wins over the default; with neither,
+# the latest $MDB_MARKS dir's vet-feed.tsv is used. The feed file is never
+# modified or removed — retirement is the writer's job.
+#   Discover: mdb-where --genre sci-fi --min-votes 1000 | mdb-vet
+# Payload: feed col2+ is opaque; it shows as a second line per item, plain —
+# we don't paint it — and is searchable.
+#
+# Usage: mdb-vet [feed-file]
+#
+# Keys:  ⌃N/⌃P or j/k move · Tab/i interested · s watching (series only) · w watched
+#        S/W like s/w but prompt for the finished-seasons count · r reject (autocomplete over
+#        the reasons in use, typing a word makes it new) · R reject + freshly typed word
+#        b open in browser (B pick the site) · u un-mark · / search (Enter/Esc back)
+#        q commit + leave · x discard + leave
+# q is the ONLY commit path; every other exit (x, Ctrl-C, HUP) discards.
+# Marks land in marks.sqlite (see mdb-mark).
+#
+# Exit: 0 · 1 commit failed · 64 usage/no feed · 65 bad feed line · 66 no catalog · 127 no fzf
+#
+# Internal modes: --render, --buf add|unmark STATUS TCONST, --reject|--reject-pick TCONST,
+# --open TCONST [pick], --seasons TCONST STATUS (fzf binds); --apply BUFFER
+# (commit, and manual retry of a kept buffer).
+set -euo pipefail
+source "$(dirname "$0")/_mdb_common"
+MDB_BIN="$(cd "$(dirname "$0")" && pwd)"
+# column math is character-based; stripped environments (launchers, cron)
+# default to POSIX charmaps and would slice multibyte titles mid-character
+if [[ "$(locale charmap 2>/dev/null)" != "UTF-8" ]]; then
+  utf_locale=$(locale -a 2>/dev/null | grep -i 'utf' | head -1 || true)
+  if [[ -n "$utf_locale" ]]; then export LC_ALL="$utf_locale"
+  else echo "mdb-vet: no UTF-8 locale available; multibyte titles may misalign columns" >&2; fi
+fi
+MDB_VET_FEED="${MDB_VET_FEED:-}"     # set by the session for bind children
+MDB_VET_TITLE_W="${MDB_VET_TITLE_W:-46}"
+MDB_VET_GENRE_W="${MDB_VET_GENRE_W:-18}"
+MDB_VET_BUFFER="${MDB_VET_BUFFER:-}"
+
+fzf_marker_fg() {  # the fzf theme's marker color as an ANSI fg sequence (FZF_DEFAULT_OPTS is the theme)
+  local v
+  v=$(printf '%s' "${FZF_DEFAULT_OPTS-}" | tr ',' '\n' | grep -o 'marker:[^"'"'"']*' | tail -1)
+  v=${v#marker:}
+  if [[ "$v" =~ ^\#[0-9a-fA-F]{6}$ ]]; then
+    printf '\e[38;2;%d;%d;%dm' $((16#${v:1:2})) $((16#${v:3:2})) $((16#${v:5:2}))
+  elif [[ "$v" =~ ^[0-9]+$ ]]; then
+    printf '\e[38;5;%dm' "$v"
+  else
+    printf '\e[38;5;167m'
+  fi
+}
+
+# pad_to VAR WIDTH — space-pad VAR to width by CHARACTERS (printf %-Ns
+# counts bytes; titles are multibyte). Truncation is the caller's slice.
+# Indirect ${!1} + printf -v, not namerefs: macOS ships bash 3.2, and a
+# launcher's PATH decides which bash the shebang finds.
+__SPACES=$(printf '%250s' '')   # pad_to slices this instead of forking printf
+pad_to() {
+  local __val=${!1-} __pad
+  __pad=$(( $2 - ${#__val} ))
+  (( __pad > 0 )) && __val+=${__SPACES:0:__pad}
+  printf -v "$1" '%s' "$__val"
+}
+
+# feed tconsts + buffer -> VALUES rows for the render query. Buffer line: tconst␟status␟reason␟seasons
+feed_values() {   # $1=feed file; prints ('tt1',0,'payload'),... ; ord preserves feed order
+  local ord=0 id rest seen=" " line payload
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    id=${line%%$'\t'*}
+    [[ -z "$id" ]] && continue
+    [[ "$id" =~ ^tt[0-9]+$ ]] || { echo "bad tconst in feed: $id" >&2; exit 65; }
+    [[ "$seen" == *" $id "* ]] && continue   # duplicate ids confuse --track
+    seen+="$id "
+    rest=${line#"$id"}; rest=${rest#$'\t'}
+    payload=${rest//$'\t'/ · }
+    printf "(%s,%d,%s)," "'$id'" "$ord" "'$(sq "$payload")'"; ord=$((ord+1))
+  done < "$1"
+}
+
+buf_values() {    # buffer file -> ('tt1','watched','reason',0),... ; never empty
+  local id status reason o=0 body=""
+  [[ -z "${1:-}" || -f "$1" ]] || { echo "mdb-vet: no such buffer: $1" >&2; return 1; }
+  while IFS=$'\037' read -r id status reason seasons || [[ -n "$id" ]]; do
+    [[ -n "$id" ]] && body+="$(printf "(%s,%s,%s,%s,%d)," "'$(sq "$id")'" "'$(sq "$status")'" "'$(sq "${reason-}")'" "${seasons:-NULL}" "$o")"
+    o=$((o+1))
+  done < "${1:-/dev/null}"
+  [[ -n "$body" ]] || body="('',NULL,'',NULL,0),"
+  printf '%s' "$body"
+}
+
+# effective status: buffer wins over DB; buffer "u" hides the mark
+EFF="CASE WHEN b.tconst != '' THEN (CASE WHEN b.status = 'u' THEN NULL ELSE b.status END) ELSE m.status END"
+EFFR="CASE WHEN b.tconst != '' THEN (CASE WHEN b.status = 'u' THEN NULL ELSE b.reason END) ELSE m.reason END"
+
+render() {   # $1=feed $2=buffer — aligned, striped
+  mdb_require_catalog
+  mdb_ensure_marks
+  local vals n=0 mark bvals cut out rw rsv rsn
+  vals=$(feed_values "$1"); vals=${vals%,}
+  [[ -n "$vals" ]] || { echo "no valid tconsts in feed: $1" >&2; exit 64; }
+  bvals=$(buf_values "$2"); bvals=${bvals%,}
+  # width: fzf's own count, else ask the tty (start:reload can fire
+  # before fzf has probed the terminal), else the session's startup guess
+  local tw=${MDB_VET_TITLE_W} gw=${MDB_VET_GENRE_W} w=${FZF_COLUMNS:-0} mw=3 votes_w=8
+  [[ "$w" =~ ^[0-9]+$ ]] || w=0
+  if (( w < 1 )); then w=$( { stty size < /dev/tty; } 2>/dev/null || true); w=${w##* }; fi
+  [[ "$w" =~ ^[0-9]+$ ]] || w=0
+  out=$(printf '%s\n' "
+$MDB_ATTACH
+WITH feed(tconst, ord, payload) AS (VALUES $vals),
+     buf(tconst, status, reason, seasons, ord) AS (VALUES $bvals),
+     buf_last AS (SELECT tconst, status, reason, seasons FROM
+       (SELECT *, ROW_NUMBER() OVER (PARTITION BY tconst ORDER BY ord DESC) rn FROM buf) WHERE rn = 1),
+     marks AS (SELECT tconst, status, reason, seasons FROM mk.marks)
+SELECT f.tconst, t.type, t.primary_title,
+       (SELECT group_concat(g.name, ', ') FROM genres_titles gt JOIN genres g ON g.id = gt.genre_id
+         WHERE gt.title_id = t.tconst),
+       COALESCE(
+         (SELECT s.seasons || CASE WHEN min(j.value) = max(j.value) THEN 'x' || min(j.value)
+                 ELSE 'x(' || min(j.value) || '..' || max(j.value) || ')' END
+            FROM series_stats s, json_each(s.episodes_per_season) j
+           WHERE parent_tconst = t.tconst),
+         (SELECT seasons || 'S ' || episodes || 'E' FROM series_stats WHERE parent_tconst = t.tconst)),
+       t.start_year || COALESCE(CASE WHEN t.type IN ('tvSeries','tvMiniSeries')
+            AND COALESCE(NULLIF(t.end_year,''),'') != t.start_year
+            THEN '-' || COALESCE(NULLIF(t.end_year,''),'') END, ''),
+       t.num_votes,
+       t.avg_rating,
+       $EFF,
+       $EFFR,
+       CASE WHEN b.tconst != '' THEN (CASE WHEN b.status = 'u' THEN NULL ELSE b.seasons END) ELSE m.seasons END,
+       f.payload
+FROM feed f
+JOIN titles t ON t.tconst = f.tconst
+LEFT JOIN buf_last b ON b.tconst = f.tconst
+LEFT JOIN marks m ON m.tconst = f.tconst
+ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
+
+  # reason gets a real column: widest visible reason, capped; all lines share
+  # the budget so columns stay aligned and no line reaches fzf's ellipsis
+  rw=0
+  while IFS=$'\x1f' read -r _ _ _ _ _ _ _ _ status reason seasons _; do
+    [[ "$status" == interested || "$status" == watching || "$status" == watched || "$status" == rejected ]] || continue
+    (( ${#reason} > rw )) && rw=${#reason}
+    (( 3 + ${#seasons} > mw )) && mw=$(( 3 + ${#seasons} ))   # [✓12] = brackets + icon + digits
+  done <<< "$out"
+  (( rw > 24 )) && rw=24
+  rsv=$(( rw > 0 ? rw + 1 : 0 ))
+  if (( w > 0 )); then
+    # expendable columns go first so rating/mark never hit fzf's ellipsis:
+    # votes (8 cells), then the whole genre column
+    local budget=$(( w - 45 - mw - rsv ))   # 45 = every other column incl. fzf's gutter
+    (( budget < 49 )) && votes_w=0          # votes (8) go only if genre (3+18) still fits after
+    budget=$(( budget - votes_w ))
+    if (( budget < 41 )); then
+      gw=0                                  # genre costs 3 of padding around gw
+    else
+      gw=$(( (budget - 3) / 3 )); (( gw < 18 )) && gw=18; (( gw > 30 )) && gw=30   # spare width split ~2:1 title:genres
+    fi
+    tw=$(( budget - 3 * (gw > 0) - gw )); (( tw < 16 )) && tw=16
+  fi
+
+  local line1 line2 pw plain disp tshort mark_disp mkr idsp fg_i fg_w fg_c fg_r
+  fg_i=$(fzf_marker_fg); fg_w=$'\e[38;5;214m'; fg_c=$'\e[38;5;108m'; fg_r=$'\e[38;5;243m'; local rst=$'\e[0m'
+  while IFS=$'\x1f' read -r id type title genres stats years votes rating status reason seasons payload; do
+    [[ -n "$id" ]] || continue
+    case "$status" in
+      interested) status=i ;; watching) status=w ;;
+      watched)    status=✓ ;; rejected)   status=r ;;
+      *)          status=" " ;;
+    esac
+    case "$type" in
+      movie) tshort=m ;; tvSeries) tshort=tv ;; tvMiniSeries) tshort=min ;;
+      tvSpecial) tshort=sp ;; tvShort) tshort=sh ;; video) tshort=v ;;
+      *) tshort=${type:0:3} ;;
+    esac
+    mark_disp="[$status$seasons]"; pad_to mark_disp "$mw"
+    # marker bar per status, where fzf --multi would paint its selection
+    # marker, but data-driven: fzf selection has no pre-select API (existing
+    # marks could never show at start) and is one bit, while a mark is a
+    # four-status verdict.
+    # two cells: glyph + space; --delimiter keeps the marker its own field, so
+    # bindings read the id from {2} no matter what the marker paints
+    mkr="  "
+    case "$status" in
+      i) mkr="${fg_i}┃${rst} " ;;  w) mkr="${fg_w}┃${rst} " ;;
+      ✓) mkr="${fg_c}┃${rst} " ;;  r) mkr="${fg_r}┃${rst} " ;;
+    esac
+
+    mark=""; n=$((n+1))
+    [[ -n "${MDB_VET_STRIPED:-}" ]] || if (( n % 2 )); then mark=$'\e[38;5;238m▏\e[0m'; fi
+    title=${title:0:tw}; pad_to title "$tw"
+    local gcell="" vcell=""
+    if (( gw > 0 )); then
+      if (( ${#genres} > gw )); then  # keep whole genres only (IMDb names are single tokens)
+        cut=${genres:0:gw}
+        if [[ "$cut" == *, || "$cut" == *" " ]]; then
+          while [[ "$cut" == *, || "$cut" == *" " ]]; do cut=${cut%?}; done
+        else
+          cut=${cut%", "*}
+        fi
+        [[ -n "$cut" ]] && genres=$cut
+      fi
+      pad_to genres "$gw"
+      gcell="  ${genres} "
+    fi
+    (( votes_w > 0 )) && printf -v vcell ' %7s' "${votes-?}"
+    stats=${stats:0:9};               pad_to stats 9
+    idsp=${__SPACES:0:$(( 10 - ${#id} ))}   # keep the id column 10 wide; US itself is invisible
+    if (( rw > 0 )); then
+      rsn=${reason:0:rw}; pad_to rsn "$rw"   # validated ASCII — byte and char width can't diverge
+      printf -v line1 '%s\037%s\037%s  %-3s %s%s%s %9s%s%4s %s %s%s' \
+        "$mkr" "$id" "$idsp" "$tshort" "$title" "$gcell" "$stats" "$years" "$vcell" "${rating-?}" "$mark_disp" "$rsn" "$mark"
+    else
+      printf -v line1 '%s\037%s\037%s  %-3s %s%s%s %9s%s%4s %s%s' \
+        "$mkr" "$id" "$idsp" "$tshort" "$title" "$gcell" "$stats" "$years" "$vcell" "${rating-?}" "$mark_disp" "$mark"
+    fi
+    # payload (feed col2+, opaque) rides as a dim second line of the same item;
+    # fzf --read0 keeps the pair together: one cursor stop, one selection
+    # routing, not stripping: JSON payloads have their line-1 fields consumed into
+    # columns and only the extras ride on line 2 as k=v; malformed JSON stays raw
+    if [[ "$payload" == \{* ]]; then
+      if disp=$(printf '%s' "$payload" | jq -r 'del(.tconst, .type, .primary_title, .original_title, .is_adult,
+            .start_year, .end_year, .avg_rating, .num_votes, .genres, .series_stats, .mark)
+        | if . == {} then ""
+          else to_entries | map("\(.key)=\(.value | if type == "object" or type == "array" then tojson else tostring end)") | join(" · ")
+          end' 2>/dev/null); then payload=$disp; fi
+    fi
+    if [[ -n "$payload" ]]; then
+      # payload stays plain: it is the writer's data, not our chrome
+      # budget from line1's PLAIN width (its ANSI ticks would fool ${#line1}):
+      # both lines of an item end up exactly equally wide
+      plain=$(( 16 + tw + (gw > 0 ? gw + 3 : 0) + 9 + 1 + 9 + votes_w + 4 + 1 + mw + (rw > 0 ? rw + 1 : 0) ))
+      pw=$(( plain > 16 ? plain - 14 : 64 ))   # marker column joins line2's 16-cell indent
+      line2=${payload:0:pw}
+      pad_to line2 "$pw"
+      printf '%s\0' "$line1"$'\n'"${mark}${mkr}              ${line2}"
+    else
+      printf '%s\0' "$line1"
+    fi
+  done <<< "$out"
+}
+
+
+buf_add() {  # $1=status $2=tconst [$3=seasons]
+  local buf="${MDB_VET_BUFFER:?not in a vet session}"
+  if [[ "$1" == watching ]]; then   # type gate: ongoing media only
+    mdb_require_catalog
+    mdb_is_ongoing "$2" || exit 0
+  fi
+  local seasons=${3-}
+  if [[ -z "$seasons" && ( "$1" == watching || "$1" == watched ) ]]; then
+    seasons=$(finished_seasons "$2")   # silent snapshot: the count shows right after the keypress
+  fi
+  printf '%s\037%s\037\037%s\n' "$2" "$1" "$seasons" >> "$buf"   # \037: tab would collapse empty fields
+}
+
+open_title() {  # $1=tconst [$2=pick] — b/B: hand the title to the browser via mdb-open
+  local service=""
+  if [[ "$2" == pick ]]; then
+    # nested picker; the user's FZF_DEFAULT_OPTS is hostile territory as always
+    service=$(printf '%s\n' $MDB_OPEN_SERVICES | fzf --height 40% --reverse \
+      --prompt 'open at: ' --preview-window hidden --no-history) || return 0   # aborted = no open
+    [[ -n "$service" ]] || return 0
+  fi
+  mdb-open "$1" $service   # unquoted on purpose: empty service drops the arg
+}
+
+prompt_seasons() {  # $1=status $2=tconst — W/S: ask for the count; Enter = all so far (buf_add snapshots)
+  local n
+  { printf 'seasons watched (Enter = all so far): ' > /dev/tty; } 2>/dev/null || true
+  { read -r n < /dev/tty; } 2>/dev/null || return 0   # aborted prompt = no verdict
+  [[ "$n" == $'\e'* ]] && return 0   # Esc = abort the verdict, like the fzf pickers
+  [[ "$n" =~ ^[0-9]+$ ]] || n=""
+  buf_add "$1" "$2" "$n"
+}
+
+buf_unmark() {
+  local buf="${MDB_VET_BUFFER:?not in a vet session}"
+  printf '%s\037u\037\037\n' "$1" >> "$buf"
+}
+
+reject() {   # prompt for one lowercase word on the tty fzf handed us
+  local buf="${MDB_VET_BUFFER:?not in a vet session}" word
+  { printf 'reject reason (one word, Enter = none): ' > /dev/tty; } 2>/dev/null || true
+  { read -r word < /dev/tty; } 2>/dev/null || return 0   # aborted prompt = no verdict
+  [[ "$word" == $'\e'* ]] && return 0   # Esc = abort the verdict, like the fzf pickers
+  word=$(printf '%s' "$word" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z' | cut -c1-32)
+  [[ "$word" =~ $MDB_REASON_RE ]] || word=""
+  printf '%s\037rejected\037%s\037\n' "$1" "$word" >> "$buf"
+}
+
+reasons_list() {   # vocabulary in use, most frequent first (same order as mdb-stats)
+  mdb_ensure_marks
+  printf '%s\n' "SELECT reason FROM marks WHERE reason IS NOT NULL AND reason != '' GROUP BY reason ORDER BY COUNT(*) DESC, reason;" | sqlite3 "$MDB_MARKS"
+}
+
+pick_reason() {   # $1=tconst — r: nested fzf over the vocabulary; a typed word is new; Esc = no verdict
+  local buf="${MDB_VET_BUFFER:?not in a vet session}" out rc=0 word
+  out=$(reasons_list | fzf --height 40% --reverse --print-query \
+        --prompt 'reject reason: ' --preview-window hidden --no-history) || rc=$?
+  (( rc == 130 )) && return 0   # Esc aborts the verdict, not just the pick
+  word=$(printf '%s\n' "$out" | tail -1)   # selection when picked, typed query when new
+  word=$(printf '%s' "$word" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z' | cut -c1-32)
+  [[ "$word" =~ $MDB_REASON_RE ]] || return 0   # nothing usable = no verdict
+  printf '%s\037rejected\037%s\037\n' "$1" "$word" >> "$buf"
+}
+
+apply() {    # replay the buffer in one transaction — last write per tconst wins
+  local n=0 id status reason done_ids="" sql="BEGIN;
+"
+  [[ -f "${1:-}" ]] || { echo "no such buffer: ${1:-}" >&2; return 64; }
+  [[ -s "$1" ]] || { echo "nothing to commit" >&2; return 0; }
+  mdb_require_catalog   # before mdb_is_ongoing touches $MDB_DB: never auto-create it
+  mdb_ensure_marks
+  local line_no=0
+  local seasons
+  while IFS=$'\037' read -r id status reason seasons || [[ -n "$id" ]]; do
+    line_no=$((line_no+1))
+    [[ -n "$id" ]] || continue
+    [[ "$id" =~ ^tt[0-9]+$ ]] || { echo "buffer line $line_no: bad tconst: $id" >&2; return 65; }
+    [[ -z "$reason" || "$reason" =~ $MDB_REASON_RE ]] || { echo "buffer line $line_no: bad reason: $reason" >&2; return 65; }
+    [[ -z "$reason" || "$status" == rejected ]] || { echo "buffer line $line_no: a reason only rides on rejected, not $status" >&2; return 65; }
+    [[ -z "$seasons" || "$seasons" =~ ^[0-9]+$ ]] || { echo "buffer line $line_no: bad seasons: $seasons" >&2; return 65; }
+    case "$status" in interested|watched|rejected|u) ;;
+      watching) mdb_is_ongoing "$id" || { echo "buffer line $line_no: watching on non-series $id" >&2; return 65; } ;;
+      *) { echo "buffer line $line_no: bad status: $status" >&2; return 65; } ;;
+    esac
+    [[ " $done_ids " == *" $id "* ]] || { done_ids+=" $id"; n=$((n+1)); }
+    if [[ "$status" == u ]]; then
+      sql+="DELETE FROM marks WHERE tconst = '$(sq "$id")';
+"
+    else
+      [[ -n "$seasons" || ( "$status" != watching && "$status" != watched ) ]] || seasons=$(finished_seasons "$id")
+      [[ "$status" == watching || "$status" == watched ]] || seasons=""
+      sql+="$(mdb_mark_upsert_sql "$id" "$status" "${reason-}" "$seasons")
+"
+    fi
+  done < "$1"
+  sql+="COMMIT;"
+  printf '%s
+' "$sql" | sqlite3 -bail -cmd ".timeout 5000" "$MDB_MARKS" || return 1   # all-or-nothing; -bail stops before COMMIT
+  echo "$n verdict(s) replayed" >&2
+}
+
+case "${1-}" in
+  -h|--help) mdb_help; exit 0 ;;
+  --render)  render "${MDB_VET_FEED:?}" "${MDB_VET_BUFFER:-}"; exit ;;
+  --buf)
+    case "${2-}" in
+      add)    [[ "${3-}" =~ ^(interested|watching|watched|rejected)$ && "${4-}" =~ ^tt[0-9]+$ ]] || exit 64
+              [[ -z "${5-}" || "${5-}" =~ ^[0-9]+$ ]] || exit 64
+              buf_add "$3" "$4" "${5-}"; exit ;;
+      unmark) [[ "${3-}" =~ ^tt[0-9]+$ ]] || exit 64
+              buf_unmark "$3"; exit ;;
+      *) exit 64 ;;
+    esac ;;
+  --reject)  [[ "${2-}" =~ ^tt[0-9]+$ ]] || exit 64; reject "$2"; exit ;;
+  --reject-pick) [[ "${2-}" =~ ^tt[0-9]+$ ]] || exit 64; pick_reason "$2"; exit ;;
+  --seasons) [[ "${2-}" =~ ^tt[0-9]+$ && "${3-}" =~ ^(watching|watched)$ ]] || exit 64
+             prompt_seasons "$3" "$2"; exit ;;
+  --open)    [[ "${2-}" =~ ^tt[0-9]+$ && ( $# -eq 2 || "${3-}" == pick ) ]] || exit 64
+             open_title "$2" "${3-}"; exit ;;
+  --apply)   apply "${2:?buffer}"; exit ;;   # recovery: retry a kept buffer
+esac
+
+# ---- interactive session ----
+mdb_require_catalog
+
+dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+buffer="$dir/buffer"; commit="$dir/commit"; : > "$buffer"
+
+feed="${1-}"
+if [[ -n "$feed" ]]; then
+  [[ -f "$feed" ]] || { echo "no such feed: $feed" >&2; exit 64; }
+elif [[ ! -t 0 ]]; then
+  feed="$dir/feed"; cat > "$feed"
+else
+  feed="${MDB_MARKS%/*}/vet-feed.tsv"   # state dir, not cache: a purge must not eat a pending feed
+  [[ -f "$feed" ]] || { echo "no feed: give a file, pipe one, or write $feed" >&2; exit 64; }
+fi
+[[ ${2-} == "" ]] || { echo "extra arg: $2" >&2; exit 64; }
+command -v fzf >/dev/null || { echo "mdb-vet needs fzf" >&2; exit 127; }
+mdb_ensure_marks
+
+# JSONL feeds (piped mdb-where/mdb-find — the family's pipe dialect) become
+# TSV: col1 = tconst, payload = the whole record; render consumes the line-1
+# fields into columns and only the leftovers ride on line 2.
+if [[ "$(grep -m1 . "$feed")" == \{* ]]; then
+  command -v jq >/dev/null || { echo "jq needed for JSONL feeds" >&2; exit 127; }
+  jq -r 'select(.tconst) | [.tconst, tojson] | @tsv' "$feed" > "$dir/feed.jsonl.tsv" \
+    || { echo "bad JSONL feed" >&2; exit 64; }
+  feed="$dir/feed.jsonl.tsv"
+fi
+
+cols=$(tput cols 2>/dev/null || echo 80)
+export MDB_VET_FEED="$feed" MDB_VET_BUFFER="$buffer"
+MDB_VET_GENRE_W=$(( (cols - 63) / 3 )); (( MDB_VET_GENRE_W < 18 )) && MDB_VET_GENRE_W=18; (( MDB_VET_GENRE_W > 30 )) && MDB_VET_GENRE_W=30
+MDB_VET_TITLE_W=$(( cols - 63 - MDB_VET_GENRE_W )); (( MDB_VET_TITLE_W < 20 )) && MDB_VET_TITLE_W=20
+export MDB_VET_TITLE_W MDB_VET_GENRE_W   # startup guess; render recomputes from the real width
+
+V="$MDB_BIN/mdb-vet"
+# alt-bg (set = striped lines) layers UNDER current-bg, so the cursor stays
+# visible on every row; when fzf lacks it, render paints faint edge ticks
+# instead (foreground only, never fights the cursor background).
+# NB: probe by running the flag (--help does not list everything); rc 2 = unknown.
+stripe_args=(--ansi "--color=current-bg:241")
+probe_rc=0
+printf 'x\n' | fzf --color 'alt-bg:0' --filter=x >/dev/null 2>&1 || probe_rc=$?
+if [[ $probe_rc != 2 ]]; then
+  stripe_args=(--ansi --highlight-line "--color=alt-bg:236,current-bg:241")
+  export MDB_VET_STRIPED=1
+fi
+
+"$V" --render > "$dir/initial" || exit
+[[ -s "$dir/initial" ]] || { echo "no valid tconsts in feed: $feed" >&2; exit 64; }
+
+fzf --no-input \
+  --read0 \
+  $'--delimiter=\x1f' \
+  --track --id-nth 2 \
+  "${stripe_args[@]}" \
+  --preview "" \
+  --preview-window hidden \
+  --no-history \
+  --header $'⌃N/⌃P or j/k move · Tab/i interested · s/S watching · w/W watched (caps ask seasons) · r reject (pick/type) · R new word · b open (B choose site)\nu un-mark · / search (Enter back · Esc clear) · q COMMIT · x discard' \
+  --bind "j:down" \
+  --bind "k:up" \
+  --bind "tab:execute-silent($V --buf add interested {2})+reload($V --render)" \
+  --bind "i:execute-silent($V --buf add interested {2})+reload($V --render)" \
+  --bind "w:execute-silent($V --buf add watched {2})+reload($V --render)" \
+  --bind "s:execute-silent($V --buf add watching {2})+reload($V --render)" \
+  --bind "r:execute($V --reject-pick {2})+reload($V --render)" \
+  --bind "R:execute($V --reject {2})+reload($V --render)" \
+  --bind "u:execute-silent($V --buf unmark {2})+reload($V --render)" \
+  --bind "W:execute($V --seasons {2} watched)+reload($V --render)" \
+  --bind "S:execute($V --seasons {2} watching)+reload($V --render)" \
+  --bind "b:execute($V --open {2})" \
+  --bind "B:execute($V --open {2} pick)" \
+  --bind "start:reload($V --render)" \
+  --bind "resize:reload($V --render)" \
+  --bind "/:show-input+unbind(tab,i,j,k,w,s,r,R,u,b,B,W,S,q,x)" \
+  --bind "enter:hide-input+rebind(tab,i,j,k,w,s,r,R,u,b,B,W,S,q,x)" \
+  --bind "esc:clear-query+hide-input+rebind(tab,i,j,k,w,s,r,R,u,b,B,W,S,q,x)" \
+  --bind "q:execute-silent(touch '$commit')+accept" \
+  --bind "x:abort" \
+  --bind "double-click:toggle" \
+  < /dev/null >/dev/null || rc=$?
+# 0 accept, 1 accept-with-no-match, 130 abort (x/Ctrl-C) are normal; anything
+# else is an fzf startup failure — do NOT report a clean discard
+[[ ${rc:-0} == 0 || ${rc:-0} == 1 || ${rc:-0} == 130 ]] || exit "${rc:-2}"
+
+if [[ -f "$commit" ]]; then
+  apply "$buffer" || { trap 'echo "mdb-vet: commit FAILED; verdicts kept — retry with: mdb-vet --apply \"$dir/buffer\"" >&2' EXIT; exit 1; }
+else
+  echo "discarded" >&2
+fi

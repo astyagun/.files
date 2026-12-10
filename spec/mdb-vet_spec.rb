@@ -1,0 +1,789 @@
+# frozen_string_literal: true
+
+require "support/mdb"
+
+RSpec.describe "bin/mdb-vet" do
+  describe "--render" do
+    subject(:render) { mdb_run("mdb-vet", "--render", env: render_env) }
+
+    let(:render_env) do
+      {"MDB_VET_FEED" => feed, "MDB_VET_BUFFER" => buffer, "FZF_COLUMNS" => "100", "MDB_VET_STRIPED" => "1"}
+    end
+    let(:feed) { write_feed("tt0087803", "tt1111111") }
+    let(:buffer) { "" }
+
+    let(:items) { render.output.split("\0").reject(&:empty?).map(&:rstrip) }
+
+    it "renders one item per feed title, in feed order" do
+      expect(items.size).to eq 2
+    end
+
+    it "renders The Thing's row" do
+      expect(items.first).to start_with("  \x1ftt0087803\x1f   m   The Thing")
+        .and(include("Horror, Sci-Fi", "1982", "120000", "7.8", "[ ]"))
+    end
+
+    it "renders Severance's row" do
+      expect(items.last).to start_with("  \x1ftt1111111\x1f   tv  Severance")
+        .and(include("Sci-Fi, Drama", "2x10", "2022-2025", "200000", "8.7", "[ ]"))
+    end
+
+    it "keeps every item the same width" do
+      expect(items.map(&:length).uniq.size).to eq 1
+    end
+
+    context "when the catalog marks a title" do
+      before { mdb_run("mdb-mark", "tt0087803", "watched") }
+
+      it "shows the watched tick" do
+        expect(render.output.each_line.first).to include("The Thing", "[✓]")
+      end
+    end
+
+    context "when the buffer holds a watching mark with a season count" do
+      let(:buffer) { write_buffer(["tt1111111", "watching", "", "2"]) }
+
+      it "shows the count right away, before any commit" do
+        item = render.output.split("\0").last
+        expect(item.each_line.first).to include("Severance", "[w2]")
+      end
+    end
+
+    context "when the buffer un-marks a marked title" do
+      let(:buffer) { write_buffer(["tt0087803", "u", ""]) }
+
+      before { mdb_run("mdb-mark", "tt0087803", "watched") }
+
+      it "shows the empty box again" do
+        expect(render.output.each_line.first).to include("The Thing", "[ ]")
+      end
+    end
+
+    context "when the feed names a title the catalog lacks" do
+      let(:feed) { write_feed("tt9999999", "tt0087803") }
+
+      it "drops the unknown title" do
+        expect(render.output.split("\0").count { |element| !element.empty? }).to eq 1
+      end
+    end
+
+    context "when the feed holds a line without a tconst" do
+      let(:feed) { write_file("bad.tsv", "not-a-tconst\tpayload\n") }
+
+      it { is_expected.to have_exit_status(65) }
+    end
+
+    context "when the feed's last line has no newline" do
+      let(:feed) { write_file("feed.tsv", "tt0087803\tpayload") }
+
+      it "still renders that line" do
+        expect(render.output.split("\0").count { |element| !element.empty? }).to eq 1
+      end
+    end
+
+    context "when the feed has CRLF line endings" do
+      let(:feed) { write_file("feed.tsv", "tt0087803\tpayload\r\ntt1111111\tpayload\r\n") }
+
+      it "renders both lines" do
+        expect(render.output.split("\0").count { |element| !element.empty? }).to eq 2
+      end
+    end
+
+    # IMDb genre names are single tokens, so a cut may only land between them.
+    context "when a title's genres overflow the column" do
+      let(:feed) { write_feed("tt0066921") }
+
+      before do
+        sqlite_query(catalog_path, <<~SQL)
+          INSERT INTO titles VALUES ('tt0066921','movie','Once Upon a Time in the West','x',0,1968,NULL,165,8.6,200000);
+          INSERT INTO genres_titles VALUES
+            ((SELECT id FROM genres WHERE name='Western'),'tt0066921'),
+            ((SELECT id FROM genres WHERE name='Action'),'tt0066921'),
+            ((SELECT id FROM genres WHERE name='Mystery'),'tt0066921'),
+            ((SELECT id FROM genres WHERE name='Thriller'),'tt0066921');
+        SQL
+      end
+
+      it "keeps the genres that fit whole" do
+        expect(render.output.each_line.first).to include("Western, Action")
+      end
+
+      it "leaves no dangling comma" do
+        expect(render.output.each_line.first).not_to include("Action,")
+      end
+
+      it "drops what does not fit whole" do
+        expect(render.output.each_line.first).not_to include("Mystery")
+      end
+    end
+
+    # macOS ships bash 3.2 and a launcher's PATH decides which bash the
+    # shebang finds; render must not lean on bash 4+.
+    context "when the feed carries payload" do
+      let(:feed) { write_file("payload-feed.tsv", "tt0087803\tseeds: 23 · 12.4GB\ntt1111111\n") }
+
+      context "when the payload is longer than the row" do
+        let(:feed) { write_file("long-feed.tsv", "tt0087803\t#{"x" * 200}\n") }
+
+        it "truncates it to line 1's width" do
+          lines = render.output.split("\0").reject(&:empty?).flat_map(&:lines)
+          lines = lines.map { |l| l.chomp.gsub(/\e\[[0-9;]*m/, "").tr("\x1f", "") }
+          expect([lines.size, lines.map(&:length).uniq.size]).to eq [2, 1]
+        end
+      end
+
+      it "keeps the payload on the same item" do
+        expect(render.output.split("\0").reject(&:empty?).first.lines.size).to eq 2
+      end
+
+      it "renders the payload verbatim on line 2" do
+        expect(render.output.split("\0").reject(&:empty?).first.lines.last).to include("seeds: 23 · 12.4GB")
+      end
+
+      # regression: fzf parses ANSI only on an item's FIRST line; escapes on
+      # the payload line arrive at the screen as literal text ("[2m")
+      it "keeps the payload line free of escape bytes" do
+        item = render.raw_output.split("\0").reject(&:empty?).first
+        expect(item.lines.last).not_to include("\e")
+      end
+
+      context "when the payload is JSON" do
+        let(:feed) { write_file("json-feed.tsv", "tt0087803\t{\"num_votes\":120000,\"runtime_minutes\":109}\n") }
+
+        it "renders the extra as key=value" do
+          expect(render.output.lines.last).to include("runtime_minutes=109") # num_votes is consumed by line 1
+        end
+
+        it "leaves no JSON punctuation behind" do
+          expect(render.output.lines.last).not_to match(/[{}"]/)
+        end
+      end
+
+      context "when the JSON payload has nested values" do
+        let(:feed) { write_file("json-feed.tsv", "tt0087803\t{\"genres\":[\"Horror\"],\"torrent\":{\"seeds\":23}}\n") }
+
+        it "renders nested extras compact" do
+          expect(render.output.lines.last).to include(%(torrent={"seeds":23}))
+        end
+
+        it "leaves line-1 fields off the payload line" do
+          expect(render.output.lines.last).not_to include("genres") # consumed by line 1
+        end
+      end
+
+      it "leaves a payload-less item one line" do
+        expect(render.output.split("\0").reject(&:empty?).last.lines.size).to eq 1
+      end
+    end
+
+    context "with a series that ended the year it started" do
+      let(:feed) { write_feed("tt0005") }
+
+      before do
+        system("sqlite3", catalog_path,
+               "INSERT INTO titles VALUES('tt0005','tvSeries','Short Lived','Short Lived',0,2002,2002,NULL,6.0,100);",
+               exception: true)
+      end
+
+      it "prints the year once" do
+        expect(render.output).to include("2002 ")
+      end
+
+      it "leaves no degenerate range behind" do
+        expect(render.output).not_to include("2002-")
+      end
+    end
+
+    context "with only the system tools on PATH" do
+      let(:render_env) { super().merge("PATH" => "/usr/bin:/bin") }
+
+      it { is_expected.to have_exit_status(0) }
+    end
+
+    context "when the buffer path names no file" do
+      let(:buffer) { File.join(mdb_dir, "gone") }
+
+      it { is_expected.to have_exit_status(1) }
+    end
+
+    # the marker bar: one color per status; interested rides the fzf theme's
+    # marker color (FZF_DEFAULT_OPTS is the theme, last --color wins)
+    # narrow splits must never lose rating/mark to fzf's ellipsis — expendable
+    # columns go first: votes, then the whole genre column
+    example_group "on narrow screens" do
+      context "with 92 columns" do
+        let(:render_env) { super().merge("FZF_COLUMNS" => "92") }
+
+        it "drops the votes column" do
+          expect(render.output.each_line.first).not_to include("120000")
+        end
+
+        it "keeps genre and rating" do
+          expect(render.output.each_line.first).to include("Horror", "7.8")
+        end
+      end
+
+      context "with 84 columns" do
+        let(:render_env) { super().merge("FZF_COLUMNS" => "84") }
+
+        it "drops the genre column too" do
+          expect(render.output.each_line.first).not_to include("Horror")
+        end
+
+        it "keeps the rating" do
+          expect(render.output.each_line.first).to include("7.8")
+        end
+      end
+
+      context "with 100 columns" do
+        it "shows everything the width allows" do
+          line = render.output.each_line.first
+          expect(line).to include("120000", "Horror", "7.8")
+        end
+      end
+    end
+
+    example_group "the marker bar" do
+      def bar(tconst)
+        item = render.raw_output.split("\0").reject(&:empty?).find { |i| i.include?(tconst) }
+        item[/\e\[38[0-9;]*m/, 0]
+      end
+
+      context "when a title is unmarked" do
+        it "paints no bar" do
+          expect(bar("tt0087803")).to be_nil
+        end
+      end
+
+      # bindings act on {2}; fzf splits on \x1f (-d), so the marker column can
+      # never poison the id — glued or spaced, {1} would eat or shift the field
+      it "keeps the tconst the second field when marked" do
+        mdb_run("mdb-mark", "tt0087803", "rejected", "genre")
+        line = render.raw_output.split("\0").find { |l| l.include?("tt0087803") }
+        expect(line.split("\x1f")[1]).to eq "tt0087803"
+      end
+
+      it "keeps the tconst the second field when unmarked" do
+        line = render.raw_output.split("\0").find { |l| l.include?("tt1111111") }
+        expect(line.split("\x1f")[1]).to eq "tt1111111"
+      end
+
+      context "when a title is interested" do
+        before { mdb_run("mdb-mark", "tt0087803", "interested") }
+
+        it "falls back to pink without a theme marker color" do
+          expect(bar("tt0087803")).to eq "\e[38;5;167m"
+        end
+
+        context "with a 256-color theme marker" do
+          let(:render_env) { super().merge("FZF_DEFAULT_OPTS" => "--color='pointer:161,marker:168'") }
+
+          it "uses the theme color" do
+            expect(bar("tt0087803")).to eq "\e[38;5;168m"
+          end
+        end
+
+        context "with a truecolor theme marker" do
+          let(:render_env) { super().merge("FZF_DEFAULT_OPTS" => "--color=marker:#E17899") }
+
+          it "uses the theme color" do
+            expect(bar("tt0087803")).to eq "\e[38;2;225;120;153m"
+          end
+        end
+      end
+
+      context "when a series is watching" do
+        before { mdb_run("mdb-mark", "tt1111111", "watching") }
+
+        it "paints amber" do
+          expect(bar("tt1111111")).to eq "\e[38;5;214m"
+        end
+      end
+
+      context "when a title is watched" do
+        before { mdb_run("mdb-mark", "tt0087803", "watched") }
+
+        it "paints green" do
+          expect(bar("tt0087803")).to eq "\e[38;5;108m"
+        end
+      end
+
+      context "when a title is rejected" do
+        before { mdb_run("mdb-mark", "tt0087803", "rejected", "genre") }
+
+        it "paints receding gray" do
+          expect(bar("tt0087803")).to eq "\e[38;5;243m"
+        end
+      end
+    end
+
+    context "when a series is watched up to a season" do
+      before { mdb_run("mdb-mark", "tt1111111", "watched", "--seasons", "1") }
+
+      it "shows the season count in the mark" do
+        expect(render.output).to include("[\u27131]")
+      end
+    end
+
+    context "when the buffer overrides the catalog mark" do
+      let(:buffer) { write_buffer(%w[tt0087803 rejected slop]) }
+
+      before { mdb_run("mdb-mark", "tt0087803", "watched") }
+
+      it "shows the buffered verdict with its reason" do
+        expect(render.output.each_line.first).to include("[r]", "slop")
+      end
+
+      it "puts a single space between the mark and the reason" do
+        expect(render.output.each_line.first).to include("[r] slop")
+      end
+
+      # The reason column pads every line, so a reason never shifts a column
+      # nor pushes a line into fzf's ellipsis.
+      it "keeps all lines equally wide" do
+        lines = render.output.split("\0").reject(&:empty?).flat_map(&:lines).map { |l| l.chomp.tr("\x1f", "") }
+        expect([lines.size, lines.map(&:length).uniq.size]).to eq [2, 1]
+      end
+    end
+  end
+
+  describe "--open" do
+    subject(:open_title) { mdb_run("mdb-vet", "--open", "tt0087803", *rest, env: {"PATH" => stubbed_path}) }
+
+    let(:rest) { [] }
+
+    before { stub_bin("mdb-open", %(echo "$@" >> "#{mdb_dir}/opened.log")) }
+
+    it "opens the default service" do
+      open_title
+      expect(File.read(File.join(mdb_dir, "opened.log"))).to eq "tt0087803\n"
+    end
+
+    context "with pick" do
+      let(:rest) { %w[pick] }
+
+      before { stub_bin("fzf", "echo tmdb") }
+
+      it "opens the picked service" do
+        open_title
+        expect(File.read(File.join(mdb_dir, "opened.log"))).to eq "tt0087803 tmdb\n"
+      end
+
+      context "when the picker is aborted" do
+        before { stub_bin("fzf", "exit 130") }
+
+        it "opens nothing" do
+          open_title
+          expect(File).not_to exist(File.join(mdb_dir, "opened.log"))
+        end
+      end
+    end
+  end
+
+  describe "--buf unmark" do
+    subject(:unmark) { mdb_run("mdb-vet", "--buf", "unmark", "tt0087803", env: {"MDB_VET_BUFFER" => buffer}) }
+
+    let(:buffer) { write_file("buffer", "") }
+
+    it "appends the verdict in the buffer grammar" do
+      unmark
+      expect(File.read(buffer)).to eq "tt0087803\x1fu\x1f\x1f\n"
+    end
+  end
+
+  describe "--buf add with a season count" do
+    subject(:add) do
+      mdb_run("mdb-vet", "--buf", "add", "watched", "tt1111111", "1", env: {"MDB_VET_BUFFER" => buffer})
+    end
+
+    let(:buffer) { write_file("buffer", "") }
+
+    it "records seasons in the buffer" do
+      add
+      expect(File.read(buffer)).to eq "tt1111111\x1fwatched\x1f\x1f1\n"
+    end
+  end
+
+  describe "--reject-pick" do
+    subject(:pick) do
+      mdb_run("mdb-vet", "--reject-pick", "tt0087803",
+              env: {"MDB_VET_BUFFER" => buffer, "PATH" => "#{stub_dir}:#{ENV["PATH"]}"})
+    end
+
+    let(:buffer) { write_file("buf", "") }
+    let(:stub_dir) { File.dirname(stub_bin("fzf", stub_body)) }
+
+    context "when the picker returns a word" do
+      let(:stub_body) { "printf 'slw\\nslow\\n'" } # query line, then the selection
+
+      it "rejects with the picked reason" do
+        expect { pick }.to change { File.read(buffer) }.from("").to("tt0087803\x1frejected\x1fslow\x1f\n")
+      end
+    end
+
+    context "when nothing matches the typed word" do
+      let(:stub_body) { "printf 'slop\\n'; exit 1" } # --print-query prints the query, rc 1
+
+      it "rejects with the new word" do
+        expect { pick }.to change { File.read(buffer) }.from("").to("tt0087803\x1frejected\x1fslop\x1f\n")
+      end
+    end
+
+    context "when the pick is aborted with Esc" do
+      let(:stub_body) { "printf 'gen\\n' >&2; exit 130" }
+
+      it "leaves the buffer alone — no verdict, not even a reasonless one" do
+        expect { pick }.not_to(change { File.read(buffer) })
+      end
+    end
+  end
+
+  describe "--apply" do
+    subject(:apply) { mdb_run("mdb-vet", "--apply", buffer) }
+
+    let(:buffer) { write_buffer(["tt0087803", "watched", ""]) }
+
+    it "replays the buffer into the marks database" do
+      expect { apply }.to change { marks_row("tt0087803") }.from(nil).to(["watched", nil])
+    end
+
+    it "reports the replay on stderr" do
+      expect(apply).to have_output_on_stderr(/1 verdict\(s\) replayed/)
+    end
+
+    context "when the buffer carries a season count" do
+      let(:buffer) { write_buffer(["tt1111111", "watching", "", "2"]) }
+
+      it "stores it in the marks database" do
+        expect { apply }.to change { marks_seasons("tt1111111") }.from(nil).to(2)
+      end
+    end
+
+    context "when a watching verdict has no season count" do
+      let(:buffer) { write_buffer(["tt1111111", "watching", "", ""]) }
+
+      it "snapshots at commit" do
+        expect { apply }.to change { marks_seasons("tt1111111") }.from(nil).to(2)
+      end
+    end
+
+    context "when the buffer holds two verdicts for one title" do
+      let(:buffer) { write_buffer(["tt0087803", "watched", ""], %w[tt0087803 rejected slop]) }
+
+      it "keeps the last verdict" do
+        expect { apply }.to change { marks_row("tt0087803") }.from(nil).to(%w[rejected slop])
+      end
+    end
+
+    context "when a verdict un-marks an earlier one" do
+      let(:buffer) { write_buffer(["tt0087803", "watched", ""], ["tt0087803", "u", ""]) }
+
+      before { mdb_run("mdb-mark", "tt0087803", "interested") }
+
+      it "leaves the title unmarked" do
+        expect { apply }.to change { marks_row("tt0087803") }.from(["interested", nil]).to(nil)
+      end
+    end
+
+    context "when a line breaks the rules" do
+      let(:buffer) { write_buffer(["tt0087803", "watched", ""], ["tt0032138", "watching", ""]) }
+
+      it { is_expected.to have_exit_status(65) }
+
+      it "applies none of the buffer" do
+        expect { apply }.not_to(change { marks_row("tt0087803") })
+      end
+    end
+
+    context "when a line holds a bad tconst" do
+      let(:buffer) { write_file("buffer", "not-a-tconst\twatched\t\n") }
+
+      it { is_expected.to have_exit_status(65) }
+    end
+
+    context "when a line holds a bad reason" do
+      let(:buffer) { write_file("buffer", "tt0087803\twatched\tBad Reason\n") }
+
+      it { is_expected.to have_exit_status(65) }
+    end
+
+    context "when the buffer's last line has no newline" do
+      let(:buffer) { write_file("buffer", "tt0087803\x1fwatched\x1f\x1f") }
+
+      it "still replays it" do
+        expect { apply }.to change { marks_row("tt0087803") }.from(nil).to(["watched", nil])
+      end
+    end
+
+    # The catalog is rebuildable cache; a recovery run must never conjure it.
+    context "when the catalog is gone" do
+      let(:buffer) { write_buffer(["tt0032138", "watching", ""]) }
+
+      it "refuses with 66 and leaves no empty catalog behind" do
+        missing = File.join(mdb_dir, "nope.sqlite")
+        result = mdb_run("mdb-vet", "--apply", buffer, env: {"MDB_DB" => missing})
+
+        expect([result.exit, File.exist?(missing)]).to eq [66, false]
+      end
+    end
+
+    context "when the buffer holds no verdicts" do
+      let(:buffer) { write_file("buffer", "\n") }
+
+      it { is_expected.to have_exit_status(0) }
+    end
+  end
+
+  describe "--buf add" do
+    subject(:add) { mdb_run("mdb-vet", "--buf", "add", status, tconst, env: {"MDB_VET_BUFFER" => buffer}) }
+
+    let(:buffer) { write_file("buf", "") }
+    let(:status) { "watched" }
+    let(:tconst) { "tt0087803" }
+
+    it "appends the verdict to the buffer" do
+      expect { add }.to change { File.read(buffer) }.from("").to("tt0087803\x1fwatched\x1f\x1f\n")
+    end
+
+    context "when the status is watching on a movie" do
+      let(:status) { "watching" }
+
+      it { is_expected.to have_exit_status(0) }
+
+      it "leaves the buffer alone" do
+        expect { add }.not_to(change { File.read(buffer) })
+      end
+    end
+
+    context "when the status is watching on a series" do
+      let(:status) { "watching" }
+      let(:tconst) { "tt1111111" }
+
+      it "snapshots the finished-season count into the buffer" do
+        expect { add }.to change { File.read(buffer) }.from("").to("tt1111111\x1fwatching\x1f\x1f2\n")
+      end
+    end
+  end
+
+  # The write model: q is the only commit path. A stub fzf plays the user —
+  # it finds the commit-marker touch inside the bind list, like fzf would.
+  describe "session" do
+    subject(:session) do
+      env = {"PATH" => session_path, "STUB_FZF" => mode, "STUB_VET" => File.join(Mdb::BIN, "mdb-vet")}
+      env["STUB_CAPTURE"] = capture if capture
+      mdb_run("mdb-vet", *args, stdin: stdin, env: env)
+    end
+
+    let(:session_path) { stubbed_path }
+    let(:args) { [write_feed("tt0087803", "tt1111111")] }
+    let(:stdin) { nil }
+    let(:mode) { "discard" }
+    let(:capture) { nil }
+
+    before do
+      stub_bin("fzf", <<~SH)
+        [[ -n "${STUB_CAPTURE:-}" ]] && cp "$MDB_VET_FEED" "$STUB_CAPTURE"
+        commit=$(printf '%s' "$*" | grep -o "touch '[^']*'" || true)
+        case "${STUB_FZF:-discard}" in
+          verdict-commit) printf 'tt0087803\\x1fwatched\\x1f\\x1f\\n' >> "$MDB_VET_BUFFER"; eval "$commit" ;;
+          bad-verdict)    printf 'tt0087803\\x1fwatching\\x1f\\x1f\\n' >> "$MDB_VET_BUFFER"; eval "$commit" ;;
+          nomatch-commit) eval "$commit"; exit 1 ;;
+          render-capture) "$STUB_VET" --render > "$STUB_CAPTURE" ;;
+          buf-render)     "$STUB_VET" --buf add watched tt0087803; "$STUB_VET" --render > "$STUB_CAPTURE" ;;
+          binds)          printf '%s\n' "$@" > "$STUB_CAPTURE" ;;
+          fail)           exit 2 ;;
+        esac
+        exit 0
+      SH
+    end
+
+    context "with the fzf binds captured" do
+      let(:mode) { "binds" }
+      let(:capture) { write_file("binds.txt", "") }
+
+      it "binds i to interested, like Tab, on the id field" do
+        session
+        expect(File.read(capture,
+                         encoding: "UTF-8")).to match(/i:execute-silent\(\S*mdb-vet --buf add interested \{2\}\)/)
+      end
+
+      it "binds s to watching, which snapshots the season count" do
+        session
+        expect(File.read(capture,
+                         encoding: "UTF-8")).to match(/s:execute-silent\(\S*mdb-vet --buf add watching \{2\}\)/)
+      end
+
+      it "binds r to the autocomplete reject" do
+        session
+        expect(File.read(capture, encoding: "UTF-8")).to match(/r:execute\(\S*mdb-vet --reject-pick \{2\}\)/)
+      end
+
+      it "binds R to the typed reject" do
+        session
+        expect(File.read(capture, encoding: "UTF-8")).to match(/R:execute\(\S*mdb-vet --reject \{2\}\)/)
+      end
+
+      it "splits fields on \x1f" do
+        session
+        expect(File.read(capture, encoding: "UTF-8")).to include("--delimiter=\x1f")
+      end
+
+      # striped or not, render paints ANSI (marker bar, ticks): fzf must parse it
+      it "passes --ansi to fzf" do
+        session
+        expect(File.read(capture, encoding: "UTF-8")).to include("--ansi")
+      end
+    end
+
+    it "discards when fzf leaves without the commit marker" do
+      expect(session).to have_exit_status(0).and(have_output_on_stderr(/discarded/))
+    end
+
+    it "leaves no marks behind on discard" do
+      session
+      expect(marks_row("tt0087803")).to be_nil
+    end
+
+    context "when fzf buffers a verdict and commits" do
+      let(:mode) { "verdict-commit" }
+
+      it "replays the buffer into the marks database" do
+        expect { session }.to change { marks_row("tt0087803") }.from(nil).to(["watched", nil])
+      end
+    end
+
+    context "when fzf accepts with no match (exit 1) but the marker stands" do
+      let(:mode) { "nomatch-commit" }
+
+      it "still commits" do
+        expect(session).to have_output_on_stderr(/nothing to commit/)
+      end
+    end
+
+    # A fzf startup failure must not masquerade as a clean discard.
+    context "when fzf fails to start (exit 2)" do
+      let(:mode) { "fail" }
+
+      it { is_expected.to have_exit_status(2) }
+
+      it "says nothing about discarding" do
+        expect(session.stderr_output).not_to include("discarded")
+      end
+    end
+
+    context "when the commit itself fails" do
+      let(:mode) { "bad-verdict" }
+
+      it "keeps the buffer for a manual retry" do
+        session
+        kept = session.err[/--apply "([^"]+)"/, 1] or raise "no --apply hint in:\n#{session.err}"
+        expect([File.exist?(kept), marks_row("tt0087803")]).to eq [true, nil]
+      end
+
+      it { is_expected.to have_exit_status(1).and(have_output_on_stderr(/commit FAILED/)) }
+    end
+
+    context "when a JSONL feed is piped" do
+      let(:args) { [] }
+      let(:stdin) { %({"tconst":"tt0087803","torrent":{"seeds":5}}\n{"tconst":"tt1111111","torrent":{"seeds":23}}\n) }
+      let(:capture) { write_file("captured-feed", "") }
+
+      it "normalizes it to TSV before fzf sees it" do
+        session
+        ids = File.read(capture).lines.map { |line| line.split("	").first }
+        expect(ids).to eq %w[tt0087803 tt1111111]
+      end
+
+      context "and the record holds only fields line 1 renders" do
+        let(:mode) { "render-capture" }
+        let(:capture) { write_file("rendered", "") }
+        let(:stdin) do
+          %({"tconst":"tt0087803","type":"movie","primary_title":"The Thing","start_year":1982,) +
+            %("avg_rating":7.8,"num_votes":120000,"genres":["Horror"]}\n)
+        end
+
+        it "renders a single-line item" do
+          session
+          item = File.read(capture, encoding: "UTF-8").split("\0").reject(&:empty?).first
+          expect(item.lines.size).to eq 1
+        end
+      end
+
+      context "and the record carries extras beyond line 1" do
+        let(:mode) { "render-capture" }
+        let(:capture) { write_file("rendered", "") }
+        let(:stdin) { %({"tconst":"tt0087803","avg_rating":7.8,"why":"liked Alien"}\n) }
+
+        let(:item) { File.read(capture, encoding: "UTF-8").split("\0").reject(&:empty?).first }
+
+        it "puts the extras on a second line of the same item" do
+          session
+          expect(item.lines.size).to eq 2
+        end
+
+        it "renders the extras as k=v" do
+          session
+          expect(item.lines.last).to include("why=liked Alien")
+        end
+
+        it "leaves line-1 fields off the payload line" do
+          session
+          expect(item.lines.last).not_to include("7.8")
+        end
+      end
+
+      context "and fzf renders the list" do
+        let(:mode) { "render-capture" }
+        let(:capture) { write_file("rendered", "") }
+
+        it "shows a row per feed title" do
+          session
+          expect(File.read(capture, encoding: "UTF-8")).to include("Severance", "The Thing")
+        end
+
+        it "keeps the payload riding along on every item" do
+          session
+          items = File.read(capture, encoding: "UTF-8").split("\0").reject(&:empty?)
+          expect(items.map { |item| item.lines.size }).to eq [2, 2]
+        end
+      end
+    end
+
+    # The exact internal-mode sequence the fzf binds run (minus {1}, which
+    # is fzf's job): mark through --buf, reload through --render.
+    context "and fzf marks a title through the internal modes" do
+      let(:mode) { "buf-render" }
+      let(:capture) { write_file("rendered", "") }
+
+      it "shows the buffered verdict on reload" do
+        session
+        expect(File.read(capture, encoding: "UTF-8").lines.first).to include("✓")
+      end
+    end
+
+    context "when nothing arrives on stdin" do
+      let(:args) { [] }
+      let(:stdin) { "" }
+
+      it { is_expected.to have_exit_status(64) }
+    end
+
+    context "when the named feed does not exist" do
+      let(:args) { [File.join(mdb_dir, "gone.tsv")] }
+
+      it { is_expected.to have_exit_status(64) }
+    end
+
+    context "with an extra arg" do
+      let(:args) { [write_feed("tt0087803"), "one-too-many"] }
+
+      it { is_expected.to have_exit_status(64) }
+    end
+
+    context "when fzf is not installed" do
+      let(:session_path) { "/usr/bin:/bin" }
+
+      it { is_expected.to have_exit_status(127) }
+    end
+  end
+end

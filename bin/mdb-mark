@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# mdb-mark — mark one title. Writes immediately (idempotent upsert).
+#
+# Usage: mdb-mark <tconst> <status> [reason] [--seasons N]
+#   status  interested | watching | watched | rejected
+#           (watching is for ongoing media only: tvSeries/tvMiniSeries)
+#   reason  one lowercase word (a-z, max 32), optional, rejected only; the
+#           verdict's token, e.g. "genre", "toolong", "friendpick"
+#   --seasons N  finished seasons watched, watching/watched only;
+#                default: snapshot of everything the catalog says is finished
+#
+# Exit: 0 ok · 64 usage · 65 bad value · 66 no catalog · 67 tconst not in catalog
+set -euo pipefail
+source "$(dirname "$0")/_mdb_common"
+
+[[ "${1-}" != "-h" && "${1-}" != "--help" ]] || { mdb_help; exit 0; }
+[[ $# -ge 2 ]] || { echo "usage: mdb-mark <tconst> <status> [reason] [--seasons N]" >&2; exit 64; }
+id="$1" status="$2"; shift 2
+reason="" seasons=""
+if [[ $# -gt 0 && "$1" != --* ]]; then reason="$1"; shift; fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --seasons) seasons=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    *) echo "unknown arg: $1" >&2; exit 64 ;;
+  esac
+done
+
+[[ "$id" =~ ^tt[0-9]+$ ]] || { echo "bad tconst: $id" >&2; exit 65; }
+case "$status" in interested|watching|watched|rejected) ;; *) echo "bad status: $status (known: interested,watching,watched,rejected)" >&2; exit 65 ;; esac
+[[ -z "$reason" || "$reason" =~ $MDB_REASON_RE ]] || { echo "bad reason: $reason (one lowercase word, a-z, max 32)" >&2; exit 65; }
+[[ -z "$reason" || "$status" == rejected ]] || { echo "a reason only rides on rejected, not $status" >&2; exit 65; }
+[[ -z "$seasons" || "$seasons" =~ ^[0-9]+$ ]] || { echo "bad --seasons: $seasons" >&2; exit 65; }
+[[ -z "$seasons" || "$status" == watching || "$status" == watched ]] || { echo "--seasons only rides on watching/watched, not $status" >&2; exit 65; }
+mdb_require_catalog
+
+[[ -n "$(sqlite3 "$MDB_DB" "SELECT 1 FROM titles WHERE tconst = '$id';")" ]] || { echo "no such tconst in catalog: $id" >&2; exit 67; }
+if [[ "$status" == watching ]] && ! mdb_is_ongoing "$id"; then
+  echo "watching is for ongoing media only; $id is not a series" >&2; exit 65
+fi
+
+mdb_ensure_marks
+[[ -n "$seasons" || "$status" != watching && "$status" != watched ]] || seasons=$(finished_seasons "$id")   # snapshot default
+mdb_mark_upsert_sql "$id" "$status" "$reason" "$seasons" | sqlite3 -cmd ".timeout 5000" "$MDB_MARKS"

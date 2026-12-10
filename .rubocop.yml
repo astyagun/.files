@@ -1,0 +1,18 @@
+---
+inherit_from:
+  - rubocop.yml
+
+inherit_mode:
+  merge:
+    - Exclude
+    - AllowedNames
+Naming/FileName:
+  Exclude:
+    - spec/*_spec.rb
+RSpec/DescribeClass:
+  Exclude:
+    - spec/*_spec.rb
+Naming/MethodParameterName:
+  AllowedNames:
+    - db
+    - sql
