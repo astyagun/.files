@@ -24,6 +24,11 @@ RSpec.describe "bin/mdb-find" do
     }
   end
 
+  it "reads -f as --fields" do
+    keys = mdb_run("mdb-find", "tt1111111", "-f", "tconst,primary_title").json.first.keys
+    expect(keys).to eq %w[tconst primary_title]
+  end
+
   it "returns the whole record" do
     expect(find.json.first).to include(record)
   end

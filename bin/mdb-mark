@@ -2,7 +2,7 @@
 # mdb-mark — mark one title. Writes immediately (idempotent upsert).
 #
 # Usage: mdb-mark <tconst> <status> [reason] [--seasons N]
-#   status  interested | watching | seen | rejected
+#   status  interested | watching | seen | rejected   (shorts: i|w|s|r)
 #           (watching is for ongoing media only: tvSeries/tvMiniSeries)
 #   reason  one lowercase word (a-z, max 32), optional, rejected only; the
 #           verdict's token, e.g. "genre", "toolong", "friendpick"
@@ -15,7 +15,7 @@ source "$(dirname "$0")/_mdb_common"
 
 [[ "${1-}" != "-h" && "${1-}" != "--help" ]] || { mdb_help; exit 0; }
 [[ $# -ge 2 ]] || { echo "usage: mdb-mark <tconst> <status> [reason] [--seasons N]" >&2; exit 64; }
-id="$1" status="$2"; shift 2
+id="$1" status=$(mdb_expand_status "$2"); shift 2
 reason="" seasons=""
 if [[ $# -gt 0 && "$1" != --* ]]; then reason="$1"; shift; fi
 while [[ $# -gt 0 ]]; do
@@ -26,7 +26,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$id" =~ ^tt[0-9]+$ ]] || { echo "bad tconst: $id" >&2; exit 65; }
-case "$status" in interested|watching|seen|rejected) ;; *) echo "bad status: $status (known: interested,watching,seen,rejected)" >&2; exit 65 ;; esac
+mdb_is_status "$status" || { echo "bad status: $status (known: $MDB_STATUS_LIST)" >&2; exit 65; }
 [[ -z "$reason" || "$reason" =~ $MDB_REASON_RE ]] || { echo "bad reason: $reason (one lowercase word, a-z, max 32)" >&2; exit 65; }
 [[ -z "$reason" || "$status" == rejected ]] || { echo "a reason only rides on rejected, not $status" >&2; exit 65; }
 [[ -z "$seasons" || "$seasons" =~ ^[0-9]+$ ]] || { echo "bad --seasons: $seasons" >&2; exit 65; }

@@ -353,9 +353,10 @@ case "${1-}" in
   --render)  render "${MDB_VET_FEED:?}" "${MDB_VET_BUFFER:-}"; exit ;;
   --buf)
     case "${2-}" in
-      add)    [[ "${3-}" =~ ^(interested|watching|seen|rejected)$ && "${4-}" =~ ^tt[0-9]+$ ]] || exit 64
+      add)    st=$(mdb_expand_status "${3-}")
+              mdb_is_status "$st" && [[ "${4-}" =~ ^tt[0-9]+$ ]] || exit 64
               [[ -z "${5-}" || "${5-}" =~ ^[0-9]+$ ]] || exit 64
-              buf_add "$3" "$4" "${5-}"; exit ;;
+              buf_add "$st" "$4" "${5-}"; exit ;;
       unmark) [[ "${3-}" =~ ^tt[0-9]+$ ]] || exit 64
               buf_unmark "$3"; exit ;;
       *) exit 64 ;;

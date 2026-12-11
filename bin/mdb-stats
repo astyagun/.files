@@ -2,9 +2,9 @@
 # mdb-stats — catalog overview: row counts, sizes, source freshness,
 # and the type & genre distributions.
 #
-# Usage: mdb-stats [--format jsonl|table] [--section NAME]...
-#   --format jsonl|table  default: table on a terminal, jsonl when piped
-#   --section NAME        show only this section (repeatable):
+# Usage: mdb-stats [--format jsonl|table] [--section|-s NAME]...
+#   --format jsonl|table (t|j)  default: table on a terminal, jsonl when piped
+#   --section|-s NAME     show only this section (repeatable):
 #                         db | count | source | type | genre | reason
 #
 # JSONL rows are tagged: {"section":"db"|"count"|"source"|"type"|"genre"|"reason", ...}
@@ -21,11 +21,9 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) mdb_help; exit 0 ;;
     --format) format=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --section) sec=$(mdb_val "$1" "${2-}"); shift 2
-      case " db count source type genre reason " in
-        *" $sec "*) sections+=" $sec" ;;
-        *) echo "unknown section: $sec" >&2; exit 64 ;;
-      esac ;;
+    --section|-s) sec=$(mdb_val "$1" "${2-}"); shift 2
+      [[ " db count source type genre reason " == *" $sec "* ]] || { echo "unknown section: $sec (known: db,count,source,type,genre,reason)" >&2; exit 64; }
+      sections+=" $sec" ;;
     *) echo "unknown arg: $1" >&2; exit 64 ;;
   esac
 done

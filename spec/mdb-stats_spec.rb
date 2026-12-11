@@ -3,6 +3,10 @@
 require "support/mdb"
 
 RSpec.describe "bin/mdb-stats" do
+  it "reads -s as --section" do
+    expect(mdb_run("mdb-stats", "-s", "count").output).to eq mdb_run("mdb-stats", "--section", "count").output
+  end
+
   describe "jsonl" do
     subject(:stats) { mdb_run("mdb-stats", "--format", "jsonl") }
 

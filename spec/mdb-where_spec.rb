@@ -412,4 +412,53 @@ RSpec.describe "bin/mdb-where" do
       it { is_expected.to have_exit_status(0) }
     end
   end
+
+  # Manual-use aliases: every short must behave exactly like its long form.
+  context "with short flags" do
+    before { mdb_run("mdb-mark", "tt0087803", "seen") }
+
+    [
+      ["-c", "m", "--type", "movie"],
+      ["-c", "tv", "--type", "tvSeries"],
+      ["-c", "min", "--type", "tvMiniSeries"],
+      ["-g", "Horror", "--genre", "Horror"],
+      ["-t", "Thing", "--title", "Thing"],
+      ["-y", "1982", "--year", "1982"],
+      ["-yf", "1980", "--year-from", "1980"],
+      ["-yt", "1990", "--year-to", "1990"],
+      ["-r", "7", "--min-rating", "7"],
+      ["-v", "100000", "--min-votes", "100000"],
+      ["-l", "1", "--limit", "1"],
+      ["-s", "v", "--sort", "votes"],
+      ["-o", "asc", "--order", "asc"],
+      ["-f", "tconst,primary_title", "--fields", "tconst,primary_title"],
+      ["-m", "s", "--marked", "seen"]
+    ].each do |short, short_value, long, long_value|
+      it "reads #{short} as #{long}" do
+        expect(mdb_run("mdb-where", short, short_value).tconsts)
+          .to eq mdb_run("mdb-where", long, long_value).tconsts
+      end
+    end
+
+    it "reads -n as --new-season" do
+      expect(mdb_run("mdb-where", "-n").tconsts).to eq mdb_run("mdb-where", "--new-season").tconsts
+    end
+
+    it "reads -m none as --no-marked" do
+      expect(mdb_run("mdb-where", "-m", "none").tconsts).to eq mdb_run("mdb-where", "--no-marked").tconsts
+    end
+
+    it "reads -m initials as statuses" do
+      expect(mdb_run("mdb-where", "-m", "i,w,s,r").tconsts)
+        .to eq mdb_run("mdb-where", "--marked", "interested,watching,seen,rejected").tconsts
+    end
+
+    it "expands k to thousands in -v" do
+      expect(mdb_run("mdb-where", "-v", "100k").tconsts).to eq %w[tt1111111 tt0087803]
+    end
+
+    it "reads --format t as table" do
+      expect(mdb_run("mdb-where", "--format", "t").output).to include("tconst")
+    end
+  end
 end

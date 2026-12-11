@@ -2,12 +2,12 @@
 # mdb-find — look up one title by IMDb ID (tconst).
 # Rails-style find: exactly one record, error if not found.
 #
-# Usage: mdb-find tt0111161 [--fields a,b,c] [--format jsonl|table]
-#   --fields a,b,c       subset of: tconst,type,is_adult,primary_title,
+# Usage: mdb-find tt0111161 [--fields|-f a,b,c] [--format jsonl|table]
+#   --fields|-f a,b,c       subset of: tconst,type,is_adult,primary_title,
 #                        original_title,start_year,end_year,runtime_minutes,
 #                        avg_rating,num_votes,genres,series_stats,mark,
 #                        next_season
-#   --format jsonl|table default: table on a terminal, jsonl when piped
+#   --format jsonl|table (t|j) default: table on a terminal, jsonl when piped
 set -euo pipefail
 source "$(dirname "$0")/_mdb_common"
 
@@ -15,7 +15,7 @@ id="" fields="" format=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) mdb_help; exit 0 ;;
-    --fields) fields=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --fields|-f) fields=$(mdb_val "$1" "${2-}"); shift 2 ;;
     --format) format=$(mdb_val "$1" "${2-}"); shift 2 ;;
     tt*)      [[ -z "$id" ]] || { echo "extra arg: $1" >&2; exit 64; }; id="$1"; shift ;;
     *)        echo "unknown arg: $1" >&2; exit 64 ;;

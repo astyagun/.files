@@ -13,6 +13,15 @@ RSpec.describe "bin/mdb-mark" do
     expect { mark }.to change { marks_row(tconst) }.from(nil).to(["seen", nil])
   end
 
+  it "expands the status short" do
+    expect(mdb_run("mdb-mark", "tt0087803", "s")).to have_exit_status(0)
+  end
+
+  it "stores the expanded status" do
+    mdb_run("mdb-mark", "tt0087803", "s")
+    expect(marks_row("tt0087803")).to eq ["seen", nil]
+  end
+
   context "when a reason is given" do
     let(:status) { "rejected" }
     let(:reason) { ["rewatch"] }

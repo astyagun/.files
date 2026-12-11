@@ -3,35 +3,37 @@
 # Rows share mdb-find's field names; defaults add mark (and next_season with --new-season).
 #
 # Usage: mdb-where [filters] [ordering] [paging]
-#   --type movie,tvSeries        title types; comma list = any of (OR)
-#   --genre Horror,Comedy        one flag, comma list = ALL of (AND)
+#   --type|-c movie,tvSeries     title types; comma list = any of (OR)
+#                                (shorts: m|tv|min|tvm)
+#   --genre|-g Horror,Comedy     one flag, comma list = ALL of (AND)
 #   --genre Horror --genre Sci-Fi  repeated flags = ANY of (OR)
 #                                (case-insensitive)
-#   --year N                     airing in year N (series may span it)
-#   --year-from N                still airing at or after N
-#   --year-to N                  started at or before N
+#   --year|-y N                  airing in year N (series may span it)
+#   --year-from|-yf N            still airing at or after N
+#   --year-to|-yt N              started at or before N
 #   (--year is a point query; not with --year-from/-to)
-#   --min-rating R               avg_rating >= R
-#   --min-votes N                num_votes >= N
-#   --title TEXT                 case-insensitive substring of primary_title
-#   --marked S1,S2               only titles marked with these statuses
-#                                (interested|watching|seen|rejected|any)
-#   --new-season                 only series whose catalog outgrew the mark's
+#   --min-rating|-r R            avg_rating >= R
+#   --min-votes|-v N             num_votes >= N (5k = 5000)
+#   --title|-t TEXT              case-insensitive substring of primary_title
+#   --marked|-m S1,S2            only titles marked with these statuses
+#                                (interested|watching|seen|rejected|any|none;
+#                                shorts: i|w|s|r; none = --no-marked)
+#   --new-season|-n              only series whose catalog outgrew the mark's
 #                                finished-seasons snapshot (watching/seen
 #                                marks); output gains next_season
 #   --no-marked                  skip anything marked (not with --marked)
 #   --tconsts -                  restrict to tconsts read from stdin, one per
 #                                line (order still decided by --sort; default
 #                                --limit becomes the number of ids given)
-#   --sort rating|votes|year     default: rating
-#   --order desc|asc             default: desc
-#   --limit N                    default: 20
+#   --sort|-s r|v|y              rating|votes|year, default: rating
+#   --order|-o desc|asc          default: desc
+#   --limit|-l N                 default: 20
 #   --offset N                   default: 0
-#   --fields a,b,c               subset of: tconst,type,is_adult,primary_title,
+#   --fields|-f a,b,c            subset of: tconst,type,is_adult,primary_title,
 #                                original_title,start_year,end_year,
 #                                runtime_minutes,avg_rating,num_votes,
 #                                genres,series_stats,mark,next_season
-#   --format jsonl|table         default: table on a terminal, jsonl when piped
+#   --format jsonl|table (t|j)   default: table on a terminal, jsonl when piped
 set -euo pipefail
 source "$(dirname "$0")/_mdb_common"
 
@@ -45,18 +47,18 @@ fields="" format=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) mdb_help; exit 0 ;;
-    --type)       types="${types:+$types,}$(mdb_val "$1" "${2-}")"; shift 2 ;;
-    --genre)      genre_groups+=("$(mdb_val "$1" "${2-}")"); shift 2 ;;
-    --year)       year_exact=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --year-from)  year_from=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --year-to)    year_to=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --min-rating) min_rating=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --min-votes)  min_votes=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --title)      title=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --marked)     marked=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --no-marked)  no_marked=1; shift ;;
-    --new-season) new_season=1; shift ;;
-    --tconsts)    [[ -t 0 ]] && { echo "--tconsts -: nothing on stdin" >&2; exit 64; }
+    --type|-c)        types="${types:+$types,}$(mdb_val "$1" "${2-}")"; shift 2 ;;
+    --genre|-g)       genre_groups+=("$(mdb_val "$1" "${2-}")"); shift 2 ;;
+    --year|-y)        year_exact=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --year-from|-yf)  year_from=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --year-to|-yt)    year_to=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --min-rating|-r)  min_rating=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --min-votes|-v)   min_votes=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --title|-t)       title=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --marked|-m)      marked=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --no-marked)      no_marked=1; shift ;;
+    --new-season|-n)  new_season=1; shift ;;
+    --tconsts)        [[ -t 0 ]] && { echo "--tconsts -: nothing on stdin" >&2; exit 64; }
                   [[ "$(mdb_val "$1" "${2-}")" == - ]] || { echo "--tconsts only accepts - (stdin)" >&2; exit 64; }
                   while IFS= read -r line || [[ -n "$line" ]]; do
                     line=${line//[[:space:]]/}   # ids are whitespace-free; no fork per line
@@ -67,15 +69,18 @@ while [[ $# -gt 0 ]]; do
                   done
                   [[ -n "$tconsts" ]] || { echo "--tconsts: no tconsts on stdin" >&2; exit 64; }
                   shift 2 ;;
-    --sort)       sort=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --order)      order=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --limit)      limit=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --offset)     offset=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --fields)     fields=$(mdb_val "$1" "${2-}"); shift 2 ;;
-    --format)     format=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --sort|-s)        sort=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --order|-o)       order=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --limit|-l)       limit=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --offset)         offset=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --fields|-f)      fields=$(mdb_val "$1" "${2-}"); shift 2 ;;
+    --format)         format=$(mdb_val "$1" "${2-}"); shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 64 ;;
   esac
 done
+
+[[ "$min_votes" != *[kK] ]] || min_votes="${min_votes%[kK]}000"   # 5k = 5000
+[[ "$marked" != none ]] || { no_marked=1; marked=""; }   # -m none == --no-marked
 
 for v in "$year_exact" "$year_from" "$year_to" "$min_votes" "$limit" "$offset"; do
   [[ -z "$v" || "$v" =~ ^[0-9]+$ ]] || { echo "not a number: $v" >&2; exit 65; }
@@ -85,19 +90,19 @@ if [[ -n "$tconsts" && -z "$limit" ]]; then
 elif [[ -z "$limit" ]]; then limit=20; fi
 [[ -z "$year_exact" || -z "$year_from$year_to" ]] || { echo "--year is a single year; use --year-from/--year-to for a range, not both" >&2; exit 65; }
 [[ -z "$min_rating" || "$min_rating" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "not a number: $min_rating" >&2; exit 65; }
-case "$sort"  in rating) sort=avg_rating;; votes) sort=num_votes;; year) sort=start_year;; *) echo "bad --sort: $sort" >&2; exit 65;; esac
-case "$order" in desc|asc) ;; *) echo "bad --order: $order" >&2; exit 65;; esac
+case "$sort"  in r|rating) sort=avg_rating;; v|votes) sort=num_votes;; y|year) sort=start_year;; *) echo "bad --sort: $sort (known: rating,votes,year)" >&2; exit 65;; esac
+case "$order" in desc|asc) ;; *) echo "bad --order: $order (known: desc,asc)" >&2; exit 65;; esac
 [[ $no_marked -eq 0 || -z "$marked" ]] || { echo "--marked and --no-marked are mutually exclusive" >&2; exit 65; }
 if [[ -n "$marked" ]]; then
   [[ ! "$marked" =~ (^|,)[[:space:]]*(,|$) ]] || { echo "empty --marked element: $marked" >&2; exit 65; }
   IFS=',' read -ra ms <<< "$marked"
   mark_in=""
   for m in "${ms[@]}"; do
-    m=$(trim "$m")
+    m=$(mdb_expand_status "$(trim "$m")")
     case "$m" in
       any) [[ ${#ms[@]} -eq 1 ]] || { echo "--marked any cannot be combined: $marked" >&2; exit 65; } ;;
-      interested|watching|seen|rejected) mark_in+="'$(sq "$m")'," ;;
-      *) echo "bad --marked status: $m (known: interested,watching,seen,rejected,any)" >&2; exit 65 ;;
+      *) mdb_is_status "$m" || { echo "bad --marked status: $m (known: $MDB_STATUS_LIST,any,none)" >&2; exit 65; }
+         mark_in+="'$(sq "$m")'," ;;
     esac
   done
 fi
@@ -123,6 +128,7 @@ if [[ -n "$types" ]]; then
   in_list=""
   IFS=',' read -ra ts <<< "$types"
   for t in "${ts[@]}"; do
+    t=$(mdb_expand_type "$t")
     case "$t" in movie|tvSeries|tvMiniSeries|tvMovie) ;; *) echo "bad --type: $t (known: movie,tvSeries,tvMiniSeries,tvMovie)" >&2; exit 65 ;; esac
     in_list+="'$(sq "$t")',"
   done

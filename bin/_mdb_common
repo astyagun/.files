@@ -16,9 +16,31 @@ mdb_require_catalog() {
 # Resolve the global $format: table on a terminal, jsonl when piped.
 mdb_pick_format() {
   case "$format" in
+    t) format=table ;; j) format=jsonl ;;
     jsonl|table) ;;
     "") if [[ -t 1 ]]; then format=table; else format=jsonl; fi ;;
     *) echo "bad --format: $format" >&2; exit 65 ;;
+  esac
+}
+
+# The status vocabulary, one source: validation and error messages derive from it.
+MDB_STATUS_LIST='interested,watching,seen,rejected'
+mdb_is_status() { [[ "$1" =~ ^(${MDB_STATUS_LIST//,/|})$ ]]; }
+
+# Manual-use short forms, shared: the initials vet already teaches.
+mdb_expand_status() {
+  case "$1" in
+    i) echo interested ;; w) echo watching ;;
+    s) echo seen ;;      r) echo rejected ;;
+    *) echo "$1" ;;
+  esac
+}
+
+mdb_expand_type() {
+  case "$1" in
+    m) echo movie ;;     tv) echo tvSeries ;;
+    min) echo tvMiniSeries ;; tvm) echo tvMovie ;;
+    *) echo "$1" ;;
   esac
 }
 
@@ -35,6 +57,7 @@ mdb_ensure_marks() {
     marked_at TEXT NOT NULL DEFAULT (datetime('now')));"
 }
 
+# shellcheck disable=SC2034 # consumed by the sourcing mdb-* scripts
 MDB_REASON_RE='^[a-z]{1,32}$'   # the marks.reason grammar (no DB CHECK exists; this IS the schema):
                                 # one lowercase word; reasons only ride on rejected
 
@@ -69,6 +92,7 @@ finished_seasons() {   # tconst -> N
 }
 
 # Attaches the marks DB as `mk` inside a catalog connection.
+# shellcheck disable=SC2034 # consumed by the sourcing mdb-* scripts
 MDB_ATTACH="ATTACH '$(sq "$MDB_MARKS")' AS mk;"
 
 trim() {  # strip surrounding whitespace (bash 3.2 compatible)
@@ -88,6 +112,7 @@ mdb_val() {
 
 # Services mdb-open knows; the picker in mdb-vet and the validation in
 # mdb-open both read this list.
+# shellcheck disable=SC2034 # consumed by the sourcing mdb-* scripts
 MDB_OPEN_SERVICES="imdb wikipedia tmdb kinopoisk rottentomatoes anilist rutracker tpb"
 
 # The full field vocabulary; the case labels below must match it.
