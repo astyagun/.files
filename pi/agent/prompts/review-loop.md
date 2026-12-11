@@ -28,7 +28,7 @@ Review target: $@ (default: what this session changed; if unsure, ask before rou
    Then append:
    - "Review `<target>`. Only flag issues in the code under review."
    - "Verify each finding before reporting it, report only what you confirmed. Judge severity by actual usage: P0-P2 need a concrete, nameable trigger; speculative hardening is at most P3."
-   - "Never modify workspace files, never run builds, never run 'pi' — to check a suspicion, copy the relevant files to /tmp and experiment there."
+   - "Never modify workspace files, never run builds, never run 'pi' — to check a suspicion, copy the relevant files to /tmp and experiment there. Keep every experiment short and non-interactive (guard blocking commands with your own `timeout`): long-running scripts risk blowing the round's timeout and lose the whole review."
    Plus, via `cat >>`:
    - the project `REVIEW_GUIDELINES.md` if present
    - the diff for diff-able targets (it must include your uncommitted fixes)
@@ -37,7 +37,7 @@ Review target: $@ (default: what this session changed; if unsure, ask before rou
 2. Run the reviewer:
 
    ```bash
-   timeout 600 pi -p --no-session \
+   timeout 1800 pi -p --no-session \
      --provider "$PI_PROVIDER" --model "$PI_MODEL" --thinking "$PI_REASONING_LEVEL" \
      --tools read,grep,find,ls,bash --no-mcp \
      "Perform the review described above." < /tmp/review-loop/prompt.md
@@ -51,6 +51,7 @@ Review target: $@ (default: what this session changed; if unsure, ask before rou
 - Two consecutive rounds with only P3 findings → present them, stop.
 - A finding needs a user decision → ask the user and stop.
 - Reviewer output empty → the round failed, it does not mean "no findings": tell the user and stop.
+- Reviewer timed out (`timeout` rc 124) → same: a failed round, not a clean one — tell the user and stop.
 - Round 15 → hand the remaining findings to the user, stop.
 
 On every final stop: summarize (rounds, fixes, rejections).
