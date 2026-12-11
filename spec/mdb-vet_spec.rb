@@ -250,7 +250,7 @@ RSpec.describe "bin/mdb-vet" do
     end
 
     example_group "the marker bar" do
-      def item(tconst) = render.raw_output.split("\0").reject(&:empty?).find { |l| l.include?(tconst) }
+      def item(tconst) = render.raw_output.split("\0").reject(&:empty?).find { |entry| entry.include?(tconst) }
 
       def bar(tconst) = item(tconst)[/\e\[38[0-9;]*m/, 0]
 
@@ -413,14 +413,167 @@ RSpec.describe "bin/mdb-vet" do
     end
   end
 
+  describe "--search" do
+    subject(:search) do
+      mdb_run("mdb-vet", "--search",
+              env: {"MDB_VET_FEED" => feed, "PATH" => stub_path})
+    end
+
+    let(:feed) { write_file("search-feed.tsv", "tt1111111\tSeverance.1080p.x264\n") }
+    # creates the stub, hands back the PATH
+    let(:stub_path) { stub_bin("fzf", stub_body) && stubbed_path }
+
+    context "when the picker is asked what to show" do
+      let(:list_file) { File.join(mdb_dir, "picked-list.txt") }
+      let(:stub_body) { %(cat > "#{list_file}"\nexit 130\n) }
+
+      it "offers one row per feed item: tconst, title (years) genres, payload" do
+        search
+        expect(File.read(list_file)).to include "tt1111111	Severance (2022-2025) · Sci-Fi, Drama	Severance.1080p.x264"
+      end
+    end
+
+    context "when a row is picked after typing a word" do
+      let(:stub_body) do
+        %(if [[ "$*" == *--filter* ]]; then printf 'tt1111111\tSev\tpay\tSci-Fi\n'; ) +
+          %(else cat > /dev/null; printf 'sev\ntt1111111\tSev\tpay\tSci-Fi\n'; fi)
+      end
+
+      it "pins the picker's match set as exact tconst terms — width cannot shrink it" do
+        expect(search.out).to eq "'tt1111111"
+      end
+    end
+
+    context "when a row below the top is picked without typing" do
+      let(:feed) { write_file("search-feed.tsv", "tt1111111\ntt5555555\n") }
+      let(:stub_body) { "cat > /dev/null; printf '\ntt5555555\tMob Land (2022-2024)\tpay\n'" }
+
+      it "answers with the tconst — arrowing there was deliberate" do
+        expect(search.out).to eq "'tt5555555"
+      end
+    end
+
+    context "when Enter is pressed on the top row with an empty query" do
+      let(:stub_body) { %(list=$(cat)\nprintf '\\n%s\\n' "${list%%$'\\n'*}"\n) }
+
+      it "answers empty — the picker showed everything, so the outer list keeps it" do
+        expect(search.out).to eq ""
+      end
+    end
+
+    context "when a word search finishes" do
+      let(:stub_body) do
+        %(if [[ "$*" == *--filter* ]]; then printf 'tt1111111\tSev\tpay\n'
+          else cat > /dev/null; printf 'sev\ntt1111111\tSev\tpay\n'; fi)
+      end
+
+      it "remembers the word for the next pick" do
+        mdb_run("mdb-vet", "--search",
+                env: {"MDB_VET_FEED" => feed, "MDB_VET_DIR" => mdb_dir,
+                      "PATH" => stub_path})
+        expect(File.read(File.join(mdb_dir, "word"))).to eq "sev"
+      end
+    end
+
+    context "when a previous filter is on file" do
+      let(:stub_body) { %(printf '%s\n' "$*" > "#{File.join(mdb_dir, "args.txt")}"\ncat > /dev/null\nexit 130\n) }
+
+      it "prefills the picker so / edits instead of restarting" do
+        File.write(File.join(mdb_dir, "word"), "sev")
+        mdb_run("mdb-vet", "--search",
+                env: {"MDB_VET_FEED" => feed, "MDB_VET_DIR" => mdb_dir,
+                      "PATH" => stub_path})
+        expect(File.read(File.join(mdb_dir, "args.txt"))).to include "--query=sev"
+      end
+    end
+
+    context "when the feed's last line has no trailing newline" do
+      let(:feed) { write_file("nonl-feed.tsv", "tt1111111\tPay A\ntt5555555\tPay B") }
+      let(:stub_body) do
+        %(if [[ "$*" == *--filter* ]]; then cat > "#{File.join(mdb_dir, "rows.txt")}"; exit 1
+          else cat > /dev/null; printf 'pay\n'; exit 1; fi)
+      end
+
+      it "offers that line to the picker too, like render does" do
+        search
+        expect(File.read(File.join(mdb_dir, "rows.txt"))).to include "tt5555555"
+      end
+    end
+
+    context "when the filter re-run matches the picker's columns" do
+      let(:stub_body) do
+        %(if [[ "$*" == *--filter* ]]; then [[ "$*" == *--with-nth* ]] && printf 'tt1111111\tx\ty\n'
+          exit 1 # rc 1 = no selection, the printed query is the verdict
+          else cat > /dev/null; printf 'sev\n'; exit 1; fi)
+      end
+
+      it "pins only what the picker's columns would have shown" do
+        expect(search.out).to eq "'tt1111111"
+      end
+    end
+
+    context "when the word matches nothing (empty picker)" do
+      let(:stub_body) do
+        %(if [[ "$*" == *--filter* ]]; then exit 1; ) +
+          %(else cat > /dev/null; printf 'zzz\n'; exit 1; fi)
+      end
+
+      it "mirrors the empty picker with an empty outer list" do
+        r = mdb_run("mdb-vet", "--search",
+                    env: {"MDB_VET_FEED" => feed, "MDB_VET_DIR" => mdb_dir,
+                          "PATH" => stub_path})
+        expect(r.out).to eq "'tt00000000000"
+      end
+
+      it "remembers the failed word so / prefills it for another go" do
+        File.write(File.join(mdb_dir, "word"), "sev")
+        mdb_run("mdb-vet", "--search",
+                env: {"MDB_VET_FEED" => feed, "MDB_VET_DIR" => mdb_dir,
+                      "PATH" => stub_path})
+        expect(File.read(File.join(mdb_dir, "word"))).to eq "zzz"
+      end
+    end
+
+    context "with a JSONL payload" do
+      let(:feed) { write_file("search-feed.tsv", %(tt1111111\t{"tconst":"tt1111111","genres":"Sci-Fi"}\n)) }
+      let(:list_file) { File.join(mdb_dir, "picked-list.txt") }
+      let(:stub_body) { %(cat > "#{list_file}"\nexit 130\n) }
+
+      it "keeps the raw record out of the picker — the catalog columns say it all" do
+        search
+        expect(File.read(list_file)).not_to include "{"
+      end
+    end
+
+    context "when the word matches but Enter is pressed without a selection" do
+      let(:stub_body) do
+        %(if [[ "$*" == *--filter* ]]; then printf 'tt1111111\tx\ty\n'; printf 'tt5555555\tx\ty\n'
+          else cat > /dev/null; printf 'mob land\n'; exit 1; fi # --print-query prints the query, rc 1)
+      end
+
+      it "pins both matches — the outer list shows what the picker showed" do
+        expect(search.out).to eq "'tt1111111 | 'tt5555555"
+      end
+    end
+
+    context "when the pick is aborted with Esc" do
+      let(:stub_body) { "cat > /dev/null; exit 130" }
+
+      it "answers empty, which clears the filter" do
+        expect(search.out).to eq ""
+      end
+    end
+  end
+
   describe "--reject-pick" do
     subject(:pick) do
       mdb_run("mdb-vet", "--reject-pick", "tt0087803",
-              env: {"MDB_VET_BUFFER" => buffer, "PATH" => "#{stub_dir}:#{ENV["PATH"]}"})
+              env: {"MDB_VET_BUFFER" => buffer, "PATH" => stub_path})
     end
 
     let(:buffer) { write_file("buf", "") }
-    let(:stub_dir) { File.dirname(stub_bin("fzf", stub_body)) }
+    # creates the stub, hands back the PATH
+    let(:stub_path) { stub_bin("fzf", stub_body) && stubbed_path }
 
     context "when the picker returns a word" do
       let(:stub_body) { "printf 'slw\\nslow\\n'" } # query line, then the selection
@@ -614,6 +767,24 @@ RSpec.describe "bin/mdb-vet" do
         File.read(capture, encoding: "UTF-8").split("\0")
       end
 
+      # start:/resize: fire even in --filter mode and reload the items from
+      # a session env this replay does not have; reload(...) parsing itself
+      # is covered by every verdict bind's +reload(...) tail
+      let(:replay) do
+        dropped = ->(a) { a.start_with?("start:", "resize:") }
+        fzf_args.each_with_index.reject do |a, i|
+          dropped.call(a) || (a == "--bind" && dropped.call(fzf_args[i + 1].to_s))
+        end.map(&:first)
+      end
+
+      let(:replay_run) do
+        fzf = find_bin("fzf")
+        skip "no real fzf installed" unless fzf
+        Open3.capture3({"FZF_DEFAULT_OPTS" => ""},
+                       fzf, *replay, "--filter", "0087",
+                       stdin_data: "tt0087803\0tt1111111\0")
+      end
+
       it "binds i to interested, like Tab, on the id field" do
         expect(fzf_args).to include(a_string_matching(/i:execute-silent\(\S*mdb-vet --buf add interested \{2\}\)/))
       end
@@ -644,23 +815,35 @@ RSpec.describe "bin/mdb-vet" do
 
       it "binds the ctrl page keys, killing fzf's accidental-abort ctrl-d" do
         expect(fzf_args).to include("ctrl-f:page-down", "ctrl-b:page-up",
-                                    "ctrl-d:half-page-down", "ctrl-u:half-page-up")
+                                    "ctrl-d:half-page-down", "ctrl-u:half-page-up",
+                                    "ctrl-e:offset-down", "ctrl-y:offset-up")
       end
 
       it "binds space to EasyMotion-style jump, like vim's EasyMotion" do
         expect(fzf_args).to include("space:jump")
       end
 
-      it "discards on Q, like vim's :q!, and leaves x unbound" do
+      it "discards on Q, like vim's :q!" do
         expect(fzf_args).to include("Q:abort")
+      end
+
+      it "leaves x unbound, so a stray key near z cannot cancel" do
         expect(fzf_args).not_to include(a_string_including("x:abort"))
       end
 
-      it "unbinds and rebinds every normal-mode key around search input" do
-        keys = "tab,i,j,k,g,G,z,space,w,s,r,R,u,b,B,W,S,q,Q,ctrl-f,ctrl-b,ctrl-d,ctrl-u"
-        expect(fzf_args).to include("/:show-input+unbind(#{keys})",
-                                    "enter:hide-input+rebind(#{keys})",
-                                    "esc:clear-query+hide-input+rebind(#{keys})")
+      it "searches in a nested fzf whose pick becomes the hidden filter" do
+        search = fzf_args.grep(%r{^/:execute\(}).first
+        expect(search).to include("--search >", "+transform-search(cat")
+      end
+
+      it "clears the filter with empty output, which clear-query cannot reach" do
+        clear = fzf_args.grep(/^esc:transform-search\(/).first
+        # truncates the filter file and prints nothing — empty output clears
+        expect(clear).to include(": >")
+      end
+
+      it "keeps enter from accepting — q stays the only commit path" do
+        expect(fzf_args).to include("enter:ignore")
       end
 
       it "splits fields on \x1f" do
@@ -674,21 +857,14 @@ RSpec.describe "bin/mdb-vet" do
 
       # fzf validates every flag and bind at startup: one unknown action and
       # the session never opens (G:bottom shipped and died on the Mac). The
-      # stub pins composition; this replays the captured args through real fzf.
+      # stub pins composition; the replay below runs the captured args.
       it "passes every flag and bind through a real fzf" do
-        fzf = find_bin("fzf")
-        skip "no real fzf installed" unless fzf
-        # start:/resize: fire even in --filter mode and reload the items from
-        # a session env this replay does not have; reload(...) parsing itself
-        # is covered by every verdict bind's +reload(...) tail
-        dropped = ->(a) { a.start_with?("start:", "resize:") }
-        replay = fzf_args.each_with_index.reject { |a, i|
-          dropped.call(a) || (a == "--bind" && dropped.call(fzf_args[i + 1].to_s))
-        }.map(&:first)
-        _out, err, status = Open3.capture3({ "FZF_DEFAULT_OPTS" => "" },
-                                           fzf, *replay, "--filter", "0087",
-                                           stdin_data: "tt0087803\0tt1111111\0")
+        _out, err, = replay_run
         expect(err).to be_empty
+      end
+
+      it "runs the replay to a successful exit" do
+        _out, _err, status = replay_run
         expect(status).to be_success
       end
     end

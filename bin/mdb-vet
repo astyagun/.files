@@ -11,17 +11,17 @@
 #
 # Usage: mdb-vet [feed-file]
 #
-# Keys:  ⌃N/⌃P or j/k move, g/G top/bottom, z center, space jump <char>, ⌃F/⌃B/⌃D/⌃U page · Tab/i interested · w watching (series only) · s seen
+# Keys:  ⌃N/⌃P or j/k move · ⌃E/⌃Y scroll, g/G top/bottom, z center, space jump <char>, ⌃F/⌃B/⌃D/⌃U page · Tab/i interested · w watching (series only) · s seen
 #        W/S like w/s but prompt for the finished-seasons count · r reject (autocomplete over
 #        the reasons in use, typing a word makes it new) · R reject + freshly typed word
-#        b open in browser (B pick the site) · u un-mark · / search (Enter/Esc back)
+#        b open in browser (B pick the site) · u un-mark · / search (nested picker; the list keeps its matches, Esc clears)
 #        q commit + leave · Q discard + leave
 # q is the ONLY commit path; every other exit (Q, Ctrl-C, HUP) discards.
 # Marks land in marks.sqlite (see mdb-mark).
 #
 # Exit: 0 · 1 commit failed · 64 usage/no feed · 65 bad feed line · 66 no catalog · 127 no fzf
 #
-# Internal modes: --render, --buf add|unmark STATUS TCONST, --reject|--reject-pick TCONST,
+# Internal modes: --render, --search, --buf add|unmark STATUS TCONST, --reject|--reject-pick TCONST,
 # --open TCONST [pick], --seasons TCONST STATUS (fzf binds); --apply BUFFER
 # (commit, and manual retry of a kept buffer).
 set -euo pipefail
@@ -314,6 +314,62 @@ pick_reason() {   # $1=tconst — r: nested fzf over the vocabulary; a typed wor
   printf '%s\037rejected\037%s\037\n' "$1" "$word" >> "$buf"
 }
 
+search_list() {   # one tab-row per feed item: tconst, title (years) · genres, payload — the nested picker's list
+  local id payload rows=""
+  while IFS=$'\t' read -r id payload || [[ -n "$id" ]]; do   # unterminated last line still counts
+    id=${id%$'\r'}; payload=${payload%$'\r'}
+    [[ "$id" =~ ^tt[0-9]+$ ]] || continue
+    [[ "$payload" == \{* ]] && payload=""   # JSONL leftovers: the catalog columns say it all
+    payload="${payload//$'\t'/ · }"; payload="${payload:0:80}"
+    rows+="('$(sq "$id")','$(sq "$payload")'),"
+  done < "${MDB_VET_FEED:?not in a vet session}"
+  [[ -n "$rows" ]] || return 0
+  rows="${rows%,}"
+  printf '%s\n' "
+    WITH v(id,p) AS (VALUES $rows)
+    SELECT v.id || char(9)
+      || t.primary_title || ' (' || COALESCE(t.start_year,'?')
+         || COALESCE('-' || NULLIF(t.end_year, t.start_year), '') || ')'
+      || COALESCE(' · ' || (SELECT group_concat(g.name, ', ')
+                            FROM genres_titles gt JOIN genres g ON g.id = gt.genre_id
+                            WHERE gt.title_id = t.tconst), '')
+      || char(9) || v.p
+    FROM v JOIN titles t ON t.tconst = v.id;" | sqlite3 "$MDB_DB"
+}
+
+search_pick() {   # / — nested fzf keeps vanilla readline; stdout = the outer's new query
+  local list out last q ids rc=0 q0="" wf="${MDB_VET_DIR:-}/word"
+  local match_cols=(--delimiter $'\t' --with-nth '2..') sq="'"   # match_cols: picker and --filter match the same columns; sq: bash cannot put a lone ' at the end of a ${x//y/z} replacement
+  [[ -n "${MDB_VET_DIR:-}" && -f "$wf" ]] && q0=$(<"$wf")   # repeat / edits the previous filter
+  list=$(search_list)
+  [[ -n "$list" ]] || return 0
+  out=$(printf '%s\n' "$list" | fzf --query="$q0" --height 60% --reverse --print-query "${match_cols[@]}" \
+        --prompt 'search: ' --preview-window hidden --no-history) || rc=$?
+  (( rc == 130 )) && return 0   # Esc = clear the filter; rc 1 = typed word, still a query
+  q="${out%%$'\n'*}"; last="${out##*$'\n'}"
+  if [[ -z "$q" ]]; then
+    # Enter on the untouched top row with an empty query mirrors "no filter".
+    # A selection that is not the first row was reached by arrowing — deliberate,
+    # and only its tconst narrows to that row.
+    [[ -n "$last" && "$last" != "${list%%$'\n'*}" && "$last" == *$'\t'* ]] && printf "'%s" "${last%%$'\t'*}"
+    return 0
+  fi
+  [[ -n "${MDB_VET_DIR:-}" ]] && printf '%s' "$q" > "$wf"   # remembered whether or not it matched — / edits the last search
+  # Pin the picker's whole match set as exact terms OR'd on tconst: the id column is
+  # never truncated, so the outer list matches the picker on any width — a raw word
+  # would fuzzy-match the rendered line and lose rows to title/genre truncation.
+  # (fzf dropped the /regex operator; 'exact and | are what survives of the syntax.)
+  ids=$(printf '%s\n' "$list" | fzf "${match_cols[@]}" --filter="$q" | cut -f1) || true   # rc 1 = no matches, not an error
+  if [[ -z "$ids" ]]; then
+    # mirror the picker: an empty pick means an empty list, not a silently unfiltered one.
+    # exact term on an impossible tconst (real ones are tt+7 digits) matches nothing.
+    printf "'tt00000000000"
+    return 0
+  fi
+  printf '%s' "$sq${ids//$'\n'/ | $sq}"
+  return 0
+}
+
 apply() {    # replay the buffer in one transaction — last write per tconst wins
   local n=0 id status reason done_ids="" sql="BEGIN;
 "
@@ -364,6 +420,7 @@ case "${1-}" in
               buf_unmark "$3"; exit ;;
       *) exit 64 ;;
     esac ;;
+  --search)  search_pick; exit ;;   # transform-search target: stdout becomes the hidden query
   --reject)  [[ "${2-}" =~ ^tt[0-9]+$ ]] || exit 64; reject "$2"; exit ;;
   --reject-pick) [[ "${2-}" =~ ^tt[0-9]+$ ]] || exit 64; pick_reason "$2"; exit ;;
   --seasons) [[ "${2-}" =~ ^tt[0-9]+$ && "${3-}" =~ ^(watching|seen)$ ]] || exit 64
@@ -403,7 +460,7 @@ if [[ "$(grep -m1 . "$feed")" == \{* ]]; then
 fi
 
 cols=$(tput cols 2>/dev/null || echo 80)
-export MDB_VET_FEED="$feed" MDB_VET_BUFFER="$buffer"
+export MDB_VET_FEED="$feed" MDB_VET_BUFFER="$buffer" MDB_VET_DIR="$dir"
 MDB_VET_GENRE_W=$(( (cols - 63) / 3 )); (( MDB_VET_GENRE_W < 18 )) && MDB_VET_GENRE_W=18; (( MDB_VET_GENRE_W > 30 )) && MDB_VET_GENRE_W=30
 MDB_VET_TITLE_W=$(( cols - 63 - MDB_VET_GENRE_W )); (( MDB_VET_TITLE_W < 20 )) && MDB_VET_TITLE_W=20
 export MDB_VET_TITLE_W MDB_VET_GENRE_W   # startup guess; render recomputes from the real width
@@ -432,7 +489,7 @@ fzf --no-input \
   --preview "" \
   --preview-window hidden \
   --no-history \
-  --header $'⌃N/⌃P or j/k move · Tab/i interested · w/W watching · s/S seen (caps ask seasons) · r reject (pick/type) · R new word · b open (B choose site)\nu un-mark · g/G top/bottom · z center · space jump <char> · ⌃F/⌃B/⌃D/⌃U page · / search (Enter back · Esc clear) · q COMMIT · Q discard' \
+  --header $'⌃N/⌃P or j/k move · ⌃E/⌃Y scroll · Tab/i interested · w/W watching · s/S seen (caps ask seasons) · r reject (pick/type) · R new word · b open (B choose site)\nu un-mark · g/G top/bottom · z center · space jump <char> · ⌃F/⌃B/⌃D/⌃U page · / search (word filter · Esc clear) · q COMMIT · Q discard' \
   --bind "j:down" \
   --bind "k:up" \
   --bind "g:first" \
@@ -443,6 +500,8 @@ fzf --no-input \
   --bind "ctrl-b:page-up" \
   --bind "ctrl-d:half-page-down" \
   --bind "ctrl-u:half-page-up" \
+  --bind "ctrl-e:offset-down" \
+  --bind "ctrl-y:offset-up" \
   --bind "tab:execute-silent($V --buf add interested {2})+reload($V --render)" \
   --bind "i:execute-silent($V --buf add interested {2})+reload($V --render)" \
   --bind "w:execute-silent($V --buf add watching {2})+reload($V --render)" \
@@ -456,9 +515,9 @@ fzf --no-input \
   --bind "B:execute($V --open {2} pick)" \
   --bind "start:reload($V --render)" \
   --bind "resize:reload($V --render)" \
-  --bind "/:show-input+unbind(tab,i,j,k,g,G,z,space,w,s,r,R,u,b,B,W,S,q,Q,ctrl-f,ctrl-b,ctrl-d,ctrl-u)" \
-  --bind "enter:hide-input+rebind(tab,i,j,k,g,G,z,space,w,s,r,R,u,b,B,W,S,q,Q,ctrl-f,ctrl-b,ctrl-d,ctrl-u)" \
-  --bind "esc:clear-query+hide-input+rebind(tab,i,j,k,g,G,z,space,w,s,r,R,u,b,B,W,S,q,Q,ctrl-f,ctrl-b,ctrl-d,ctrl-u)" \
+  --bind "/:execute($V --search > '$dir/filter')+transform-search(cat '$dir/filter')" \
+  --bind "esc:transform-search(: > '$dir/filter')" \
+  --bind "enter:ignore" \
   --bind "q:execute-silent(touch '$commit')+accept" \
   --bind "Q:abort" \
   --bind "double-click:toggle" \
