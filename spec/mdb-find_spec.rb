@@ -20,7 +20,7 @@ RSpec.describe "bin/mdb-find" do
       "avg_rating"     => 8.7,
       "num_votes"      => 200_000,
       "genres"         => %w[Sci-Fi Drama],
-      "series_stats"   => {"seasons" => 2, "episodes" => 20, "episodes_per_season" => {"1" => 10, "2" => 10}}
+      "series_stats"   => {"seasons" => 2, "episodes" => 23, "episodes_per_season" => {"1" => 11, "2" => 12}}
     }
   end
 
@@ -67,7 +67,7 @@ RSpec.describe "bin/mdb-find" do
 
     it "puts the record in the row" do
       row = find.output.each_line.map(&:chomp)[2]
-      expect(row).to include("tt1111111", "tvSeries", "Severance", "2022", "2025", "8.7", "2x10")
+      expect(row).to include("tt1111111", "tvSeries", "Severance", "2022", "2025", "8.7", "2x(11..12)")
     end
   end
 

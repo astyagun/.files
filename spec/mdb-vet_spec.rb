@@ -25,7 +25,7 @@ RSpec.describe "bin/mdb-vet" do
 
     it "renders Severance's row" do
       expect(items.last).to start_with("  \x1ftt1111111\x1f   tv  Severance")
-        .and(include("Sci-Fi, Drama", "2x10", "2022-2025", "200000", "8.7", "[ ]"))
+        .and(include("Sci-Fi, Drama", "2x(11..12)", "2022-2025", "200000", "8.7", "[ ]"))
     end
 
     it "keeps every item the same width" do
@@ -194,6 +194,13 @@ RSpec.describe "bin/mdb-vet" do
       end
     end
 
+    context "when the stats range is at its widest" do
+      it "shows it in full, parens and all — the column grew to fit" do
+        line = render.raw_output.split("\0").find { |entry| entry.include?("tt1111111") }
+        expect(line).to include "2x(11..12)"
+      end
+    end
+
     context "with only the system tools on PATH" do
       let(:render_env) { super().merge("PATH" => "/usr/bin:/bin") }
 
@@ -226,6 +233,15 @@ RSpec.describe "bin/mdb-vet" do
         # rating glues to the year: "1982" + "10.0" -> "198210.0"
         it "keeps a separator where the votes column was" do
           expect(render.output.each_line.first).to include("  7.8")
+        end
+      end
+
+      context "with a movie-only feed at 92 columns" do
+        let(:feed) { write_feed("tt0032138") }
+        let(:render_env) { super().merge("FZF_COLUMNS" => "92") }
+
+        it "keeps the votes the empty stats and short years gave back" do
+          expect(render.output.each_line.first).to include("50000")
         end
       end
 

@@ -302,7 +302,7 @@ RSpec.describe "bin/mdb-where" do
     end
 
     it "keeps the series stats in its row" do
-      expect(where.output.each_line.map(&:chomp)[2]).to include("tt1111111", "tvSeries", "Severance", "2x10")
+      expect(where.output.each_line.map(&:chomp)[2]).to include("tt1111111", "tvSeries", "Severance", "2x(11..12)")
     end
   end
 

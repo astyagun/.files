@@ -36,6 +36,6 @@ INSERT INTO genres_titles VALUES
   (1, 'tt1111111'), (2, 'tt1111111'),
   (3, 'tt0087803'), (1, 'tt0087803'),
   (4, 'tt0032138'), (5, 'tt0032138');
-INSERT INTO series_stats VALUES ('tt1111111', 2, 20, '{"1":10,"2":10}');
+INSERT INTO series_stats VALUES ('tt1111111', 2, 23, '{"1":11,"2":12}');
 -- trailing season with 1 episode = announced, not finished (the 1-episode rule)
 INSERT INTO series_stats VALUES ('tt5555555', 3, 21, '{"1":10,"2":10,"3":1}');

@@ -104,7 +104,7 @@ render() {   # $1=feed $2=buffer — aligned, striped
   bvals=$(buf_values "$2"); bvals=${bvals%,}
   # width: fzf's own count, else ask the tty (start:reload can fire
   # before fzf has probed the terminal), else the session's startup guess
-  local tw=${MDB_VET_TITLE_W} gw=${MDB_VET_GENRE_W} w=${FZF_COLUMNS:-0} mw=3 votes_w=8
+  local tw=${MDB_VET_TITLE_W} gw=${MDB_VET_GENRE_W} w=${FZF_COLUMNS:-0} mw=3 sw=0 yw=0 votes_w=8
   [[ "$w" =~ ^[0-9]+$ ]] || w=0
   if (( w < 1 )); then w=$( { stty size < /dev/tty; } 2>/dev/null || true); w=${w##* }; fi
   [[ "$w" =~ ^[0-9]+$ ]] || w=0
@@ -142,17 +142,21 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
   # reason gets a real column: widest visible reason, capped; all lines share
   # the budget so columns stay aligned and no line reaches fzf's ellipsis
   rw=0
-  while IFS=$'\x1f' read -r _ _ _ _ _ _ _ _ status reason seasons _; do
+  while IFS=$'\x1f' read -r _ _ _ _ st yr _ _ status reason seasons _; do
+    (( ${#st} > sw )) && sw=${#st}
+    (( ${#yr} > yw )) && yw=${#yr}
     [[ "$status" == interested || "$status" == watching || "$status" == seen || "$status" == rejected ]] || continue
     (( ${#reason} > rw )) && rw=${#reason}
     (( 3 + ${#seasons} > mw )) && mw=$(( 3 + ${#seasons} ))   # [s12] = brackets + status + digits
   done <<< "$out"
+  (( sw > 10 )) && sw=10   # widest honest range form, 2x(11..12)
+  (( yw > 9 )) && yw=9   # YYYY-YYYY
   (( rw > 24 )) && rw=24
   rsv=$(( rw > 0 ? rw + 1 : 0 ))
   if (( w > 0 )); then
     # expendable columns go first so rating/mark never hit fzf's ellipsis:
     # votes (8 cells), then the whole genre column
-    local budget=$(( w - 45 - mw - rsv ))   # 45 = every other column incl. fzf's gutter
+    local budget=$(( w - 27 - sw - yw - mw - rsv ))   # 27 = every other column incl. fzf's gutter; sw/yw carry their own width now
     (( budget < 49 )) && votes_w=0          # votes (8) go only if genre (3+18) still fits after
     budget=$(( budget - (votes_w > 0 ? votes_w : 1) ))   # a dropped votes column still leaves its separator
     if (( budget < 41 )); then
@@ -211,15 +215,15 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
       gcell="  ${genres} "
     fi
     if (( votes_w > 0 )); then printf -v vcell ' %7s' "${votes-?}"; else vcell=" "; fi
-    stats=${stats:0:9};               pad_to stats 9
+    stats=${stats:0:$sw};             pad_to stats "$sw"
     idsp=${__SPACES:0:$(( 10 - ${#id} ))}   # keep the id column 10 wide; US itself is invisible
     if (( rw > 0 )); then
       rsn=${reason:0:rw}; pad_to rsn "$rw"   # validated ASCII — byte and char width can't diverge
-      printf -v line1 '%s\037%s\037%s  %-3s %s%s%s %9s%s%4s %s %s%s' \
-        "$mkr" "$id" "$idsp" "$tshort" "$title" "$gcell" "$stats" "$years" "$vcell" "${rating-?}" "$mark_disp" "$rsn" "$mark"
+      printf -v line1 '%s\037%s\037%s  %-3s %s%s%s %*s%s%4s %s %s%s' \
+        "$mkr" "$id" "$idsp" "$tshort" "$title" "$gcell" "$stats" "$yw" "$years" "$vcell" "${rating-?}" "$mark_disp" "$rsn" "$mark"
     else
-      printf -v line1 '%s\037%s\037%s  %-3s %s%s%s %9s%s%4s %s%s' \
-        "$mkr" "$id" "$idsp" "$tshort" "$title" "$gcell" "$stats" "$years" "$vcell" "${rating-?}" "$mark_disp" "$mark"
+      printf -v line1 '%s\037%s\037%s  %-3s %s%s%s %*s%s%4s %s%s' \
+        "$mkr" "$id" "$idsp" "$tshort" "$title" "$gcell" "$stats" "$yw" "$years" "$vcell" "${rating-?}" "$mark_disp" "$mark"
     fi
     # payload (feed col2+, opaque) rides as a dim second line of the same item;
     # fzf --read0 keeps the pair together: one cursor stop, one selection
@@ -236,7 +240,7 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
       # payload stays plain: it is the writer's data, not our chrome
       # budget from line1's PLAIN width (its ANSI ticks would fool ${#line1}):
       # both lines of an item end up exactly equally wide
-      plain=$(( 16 + tw + (gw > 0 ? gw + 3 : 0) + 9 + 1 + 9 + (votes_w > 0 ? votes_w : 1) + 4 + 1 + mw + (rw > 0 ? rw + 1 : 0) ))
+      plain=$(( 16 + tw + (gw > 0 ? gw + 3 : 0) + sw + 1 + yw + (votes_w > 0 ? votes_w : 1) + 4 + 1 + mw + (rw > 0 ? rw + 1 : 0) ))
       pw=$(( plain > 16 ? plain - 14 : 64 ))   # marker column joins line2's 16-cell indent
       line2=${payload:0:pw}
       pad_to line2 "$pw"
