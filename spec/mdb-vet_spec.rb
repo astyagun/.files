@@ -244,10 +244,9 @@ RSpec.describe "bin/mdb-vet" do
     end
 
     example_group "the marker bar" do
-      def bar(tconst)
-        item = render.raw_output.split("\0").reject(&:empty?).find { |l| l.include?(tconst) }
-        item[/\e\[38[0-9;]*m/, 0]
-      end
+      def item(tconst) = render.raw_output.split("\0").reject(&:empty?).find { |l| l.include?(tconst) }
+
+      def bar(tconst) = item(tconst)[/\e\[38[0-9;]*m/, 0]
 
       context "when a title is unmarked" do
         it "paints no bar" do
@@ -271,15 +270,27 @@ RSpec.describe "bin/mdb-vet" do
       context "when a title is interested" do
         before { mdb_run("mdb-mark", "tt0087803", "interested") }
 
-        it "falls back to pink without a theme marker color" do
-          expect(bar("tt0087803")).to eq "\e[38;5;167m"
+        it "paints amber" do
+          expect(bar("tt0087803")).to eq "\e[38;5;214m"
+        end
+
+        it "colors the mark on the right alike" do
+          expect(item("tt0087803")).to include("\e[38;5;214m[i]")
+        end
+      end
+
+      context "when a series is watching" do
+        before { mdb_run("mdb-mark", "tt1111111", "watching") }
+
+        it "falls back to red without a theme marker color" do
+          expect(bar("tt1111111")).to eq "\e[38;5;167m"
         end
 
         context "with a 256-color theme marker" do
           let(:render_env) { super().merge("FZF_DEFAULT_OPTS" => "--color='pointer:161,marker:168'") }
 
           it "uses the theme color" do
-            expect(bar("tt0087803")).to eq "\e[38;5;168m"
+            expect(bar("tt1111111")).to eq "\e[38;5;168m"
           end
         end
 
@@ -287,16 +298,8 @@ RSpec.describe "bin/mdb-vet" do
           let(:render_env) { super().merge("FZF_DEFAULT_OPTS" => "--color=marker:#E17899") }
 
           it "uses the theme color" do
-            expect(bar("tt0087803")).to eq "\e[38;2;225;120;153m"
+            expect(bar("tt1111111")).to eq "\e[38;2;225;120;153m"
           end
-        end
-      end
-
-      context "when a series is watching" do
-        before { mdb_run("mdb-mark", "tt1111111", "watching") }
-
-        it "paints amber" do
-          expect(bar("tt1111111")).to eq "\e[38;5;214m"
         end
       end
 
@@ -311,8 +314,8 @@ RSpec.describe "bin/mdb-vet" do
       context "when a title is rejected" do
         before { mdb_run("mdb-mark", "tt0087803", "rejected", "genre") }
 
-        it "paints receding gray" do
-          expect(bar("tt0087803")).to eq "\e[38;5;243m"
+        it "paints cold blue" do
+          expect(bar("tt0087803")).to eq "\e[38;5;67m"
         end
       end
     end

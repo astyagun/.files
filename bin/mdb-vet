@@ -164,7 +164,7 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
   fi
 
   local line1 line2 pw plain disp tshort mark_disp mkr idsp fg_i fg_w fg_c fg_r
-  fg_i=$(fzf_marker_fg); fg_w=$'\e[38;5;214m'; fg_c=$'\e[38;5;108m'; fg_r=$'\e[38;5;243m'; local rst=$'\e[0m'
+  fg_i=$'\e[38;5;214m'; fg_w=$(fzf_marker_fg); fg_c=$'\e[38;5;108m'; fg_r=$'\e[38;5;67m'; local rst=$'\e[0m'
   while IFS=$'\x1f' read -r id type title genres stats years votes rating status reason seasons payload; do
     [[ -n "$id" ]] || continue
     case "$status" in
@@ -177,17 +177,20 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
       tvSpecial) tshort=sp ;; tvShort) tshort='sh' ;; video) tshort=v ;;
       *) tshort=${type:0:3} ;;
     esac
-    mark_disp="[$status$seasons]"; pad_to mark_disp "$mw"
-    # marker bar per status, where fzf --multi would paint its selection
-    # marker, but data-driven: fzf selection has no pre-select API (existing
-    # marks could never show at start) and is one bit, while a mark is a
-    # four-status verdict.
+    mark_disp="[$status$seasons]"; pad_to mark_disp "$mw"   # pad before color: pad_to counts chars
+    # one palette, bar and mark alike: interested amber · watching the theme's
+    # red · seen soft green · rejected cold blue. The bar sits where fzf --multi
+    # would paint its selection marker, but data-driven: fzf selection has no
+    # pre-select API (existing marks could never show at start) and is one bit,
+    # while a mark is a four-status verdict.
     # two cells: glyph + space; --delimiter keeps the marker its own field, so
     # bindings read the id from {2} no matter what the marker paints
     mkr="  "
     case "$status" in
-      i) mkr="${fg_i}┃${rst} " ;;  w) mkr="${fg_w}┃${rst} " ;;
-      s) mkr="${fg_c}┃${rst} " ;;  r) mkr="${fg_r}┃${rst} " ;;
+      i) mkr="${fg_i}┃${rst} " ; mark_disp="${fg_i}${mark_disp}${rst}" ;;
+      w) mkr="${fg_w}┃${rst} " ; mark_disp="${fg_w}${mark_disp}${rst}" ;;
+      s) mkr="${fg_c}┃${rst} " ; mark_disp="${fg_c}${mark_disp}${rst}" ;;
+      r) mkr="${fg_r}┃${rst} " ; mark_disp="${fg_r}${mark_disp}${rst}" ;;
     esac
 
     mark=""; n=$((n+1))
