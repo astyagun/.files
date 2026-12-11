@@ -221,6 +221,12 @@ RSpec.describe "bin/mdb-vet" do
         it "keeps genre and rating" do
           expect(render.output.each_line.first).to include("Horror", "7.8")
         end
+
+        # the dropped votes column must leave its separator, or a 4-char
+        # rating glues to the year: "1982" + "10.0" -> "198210.0"
+        it "keeps a separator where the votes column was" do
+          expect(render.output.each_line.first).to include("  7.8")
+        end
       end
 
       context "with 84 columns" do
@@ -593,7 +599,7 @@ RSpec.describe "bin/mdb-vet" do
           nomatch-commit) eval "$commit"; exit 1 ;;
           render-capture) "$STUB_VET" --render > "$STUB_CAPTURE" ;;
           buf-render)     "$STUB_VET" --buf add seen tt0087803; "$STUB_VET" --render > "$STUB_CAPTURE" ;;
-          binds)          printf '%s\n' "$@" > "$STUB_CAPTURE" ;;
+          binds)          : > "$STUB_CAPTURE"; for a in "$@"; do printf '%s\\0' "$a" >> "$STUB_CAPTURE"; done ;;
           fail)           exit 2 ;;
         esac
         exit 0
@@ -603,44 +609,87 @@ RSpec.describe "bin/mdb-vet" do
     context "with the fzf binds captured" do
       let(:mode) { "binds" }
       let(:capture) { write_file("binds.txt", "") }
+      let(:fzf_args) do
+        session
+        File.read(capture, encoding: "UTF-8").split("\0")
+      end
 
       it "binds i to interested, like Tab, on the id field" do
-        session
-        expect(File.read(capture,
-                         encoding: "UTF-8")).to match(/i:execute-silent\(\S*mdb-vet --buf add interested \{2\}\)/)
+        expect(fzf_args).to include(a_string_matching(/i:execute-silent\(\S*mdb-vet --buf add interested \{2\}\)/))
       end
 
       it "binds s to seen, which snapshots the season count" do
-        session
-        expect(File.read(capture,
-                         encoding: "UTF-8")).to match(/s:execute-silent\(\S*mdb-vet --buf add seen \{2\}\)/)
+        expect(fzf_args).to include(a_string_matching(/s:execute-silent\(\S*mdb-vet --buf add seen \{2\}\)/))
       end
 
       it "binds w to watching" do
-        session
-        expect(File.read(capture,
-                         encoding: "UTF-8")).to match(/w:execute-silent\(\S*mdb-vet --buf add watching \{2\}\)/)
+        expect(fzf_args).to include(a_string_matching(/w:execute-silent\(\S*mdb-vet --buf add watching \{2\}\)/))
       end
 
       it "binds r to the autocomplete reject" do
-        session
-        expect(File.read(capture, encoding: "UTF-8")).to match(/r:execute\(\S*mdb-vet --reject-pick \{2\}\)/)
+        expect(fzf_args).to include(a_string_matching(/r:execute\(\S*mdb-vet --reject-pick \{2\}\)/))
       end
 
       it "binds R to the typed reject" do
-        session
-        expect(File.read(capture, encoding: "UTF-8")).to match(/R:execute\(\S*mdb-vet --reject \{2\}\)/)
+        expect(fzf_args).to include(a_string_matching(/R:execute\(\S*mdb-vet --reject \{2\}\)/))
+      end
+
+      it "binds g and G to first and last" do
+        expect(fzf_args).to include("g:first", "G:last")
+      end
+
+      it "binds z to center the cursor line, like vim's zz" do
+        expect(fzf_args).to include("z:offset-middle")
+      end
+
+      it "binds the ctrl page keys, killing fzf's accidental-abort ctrl-d" do
+        expect(fzf_args).to include("ctrl-f:page-down", "ctrl-b:page-up",
+                                    "ctrl-d:half-page-down", "ctrl-u:half-page-up")
+      end
+
+      it "binds space to EasyMotion-style jump, like vim's EasyMotion" do
+        expect(fzf_args).to include("space:jump")
+      end
+
+      it "discards on Q, like vim's :q!, and leaves x unbound" do
+        expect(fzf_args).to include("Q:abort")
+        expect(fzf_args).not_to include(a_string_including("x:abort"))
+      end
+
+      it "unbinds and rebinds every normal-mode key around search input" do
+        keys = "tab,i,j,k,g,G,z,space,w,s,r,R,u,b,B,W,S,q,Q,ctrl-f,ctrl-b,ctrl-d,ctrl-u"
+        expect(fzf_args).to include("/:show-input+unbind(#{keys})",
+                                    "enter:hide-input+rebind(#{keys})",
+                                    "esc:clear-query+hide-input+rebind(#{keys})")
       end
 
       it "splits fields on \x1f" do
-        session
-        expect(File.read(capture, encoding: "UTF-8")).to include("--delimiter=\x1f")
+        expect(fzf_args).to include("--delimiter=\x1f")
       end
 
       # striped or not, render paints ANSI (marker bar, ticks): fzf must parse it
       it "passes --ansi to fzf" do
-        session
-        expect(File.read(capture, encoding: "UTF-8")).to include("--ansi")
+        expect(fzf_args).to include("--ansi")
+      end
+
+      # fzf validates every flag and bind at startup: one unknown action and
+      # the session never opens (G:bottom shipped and died on the Mac). The
+      # stub pins composition; this replays the captured args through real fzf.
+      it "passes every flag and bind through a real fzf" do
+        fzf = find_bin("fzf")
+        skip "no real fzf installed" unless fzf
+        # start:/resize: fire even in --filter mode and reload the items from
+        # a session env this replay does not have; reload(...) parsing itself
+        # is covered by every verdict bind's +reload(...) tail
+        dropped = ->(a) { a.start_with?("start:", "resize:") }
+        replay = fzf_args.each_with_index.reject { |a, i|
+          dropped.call(a) || (a == "--bind" && dropped.call(fzf_args[i + 1].to_s))
+        }.map(&:first)
+        _out, err, status = Open3.capture3({ "FZF_DEFAULT_OPTS" => "" },
+                                           fzf, *replay, "--filter", "0087",
+                                           stdin_data: "tt0087803\0tt1111111\0")
+        expect(err).to be_empty
+        expect(status).to be_success
       end
     end
 

@@ -11,12 +11,12 @@
 #
 # Usage: mdb-vet [feed-file]
 #
-# Keys:  ⌃N/⌃P or j/k move · Tab/i interested · w watching (series only) · s seen
+# Keys:  ⌃N/⌃P or j/k move, g/G top/bottom, z center, space jump <char>, ⌃F/⌃B/⌃D/⌃U page · Tab/i interested · w watching (series only) · s seen
 #        W/S like w/s but prompt for the finished-seasons count · r reject (autocomplete over
 #        the reasons in use, typing a word makes it new) · R reject + freshly typed word
 #        b open in browser (B pick the site) · u un-mark · / search (Enter/Esc back)
-#        q commit + leave · x discard + leave
-# q is the ONLY commit path; every other exit (x, Ctrl-C, HUP) discards.
+#        q commit + leave · Q discard + leave
+# q is the ONLY commit path; every other exit (Q, Ctrl-C, HUP) discards.
 # Marks land in marks.sqlite (see mdb-mark).
 #
 # Exit: 0 · 1 commit failed · 64 usage/no feed · 65 bad feed line · 66 no catalog · 127 no fzf
@@ -154,7 +154,7 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
     # votes (8 cells), then the whole genre column
     local budget=$(( w - 45 - mw - rsv ))   # 45 = every other column incl. fzf's gutter
     (( budget < 49 )) && votes_w=0          # votes (8) go only if genre (3+18) still fits after
-    budget=$(( budget - votes_w ))
+    budget=$(( budget - (votes_w > 0 ? votes_w : 1) ))   # a dropped votes column still leaves its separator
     if (( budget < 41 )); then
       gw=0                                  # genre costs 3 of padding around gw
     else
@@ -179,7 +179,7 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
     esac
     mark_disp="[$status$seasons]"; pad_to mark_disp "$mw"   # pad before color: pad_to counts chars
     # one palette, bar and mark alike: interested amber · watching the theme's
-    # red · seen soft green · rejected cold blue. The bar sits where fzf --multi
+    # marker color · seen soft green · rejected cold blue. The bar sits where fzf --multi
     # would paint its selection marker, but data-driven: fzf selection has no
     # pre-select API (existing marks could never show at start) and is one bit,
     # while a mark is a four-status verdict.
@@ -210,7 +210,7 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
       pad_to genres "$gw"
       gcell="  ${genres} "
     fi
-    (( votes_w > 0 )) && printf -v vcell ' %7s' "${votes-?}"
+    if (( votes_w > 0 )); then printf -v vcell ' %7s' "${votes-?}"; else vcell=" "; fi
     stats=${stats:0:9};               pad_to stats 9
     idsp=${__SPACES:0:$(( 10 - ${#id} ))}   # keep the id column 10 wide; US itself is invisible
     if (( rw > 0 )); then
@@ -236,7 +236,7 @@ ORDER BY f.ord;" | sqlite3 -separator $'\x1f' "$MDB_DB")
       # payload stays plain: it is the writer's data, not our chrome
       # budget from line1's PLAIN width (its ANSI ticks would fool ${#line1}):
       # both lines of an item end up exactly equally wide
-      plain=$(( 16 + tw + (gw > 0 ? gw + 3 : 0) + 9 + 1 + 9 + votes_w + 4 + 1 + mw + (rw > 0 ? rw + 1 : 0) ))
+      plain=$(( 16 + tw + (gw > 0 ? gw + 3 : 0) + 9 + 1 + 9 + (votes_w > 0 ? votes_w : 1) + 4 + 1 + mw + (rw > 0 ? rw + 1 : 0) ))
       pw=$(( plain > 16 ? plain - 14 : 64 ))   # marker column joins line2's 16-cell indent
       line2=${payload:0:pw}
       pad_to line2 "$pw"
@@ -432,9 +432,17 @@ fzf --no-input \
   --preview "" \
   --preview-window hidden \
   --no-history \
-  --header $'⌃N/⌃P or j/k move · Tab/i interested · w/W watching · s/S seen (caps ask seasons) · r reject (pick/type) · R new word · b open (B choose site)\nu un-mark · / search (Enter back · Esc clear) · q COMMIT · x discard' \
+  --header $'⌃N/⌃P or j/k move · Tab/i interested · w/W watching · s/S seen (caps ask seasons) · r reject (pick/type) · R new word · b open (B choose site)\nu un-mark · g/G top/bottom · z center · space jump <char> · ⌃F/⌃B/⌃D/⌃U page · / search (Enter back · Esc clear) · q COMMIT · Q discard' \
   --bind "j:down" \
   --bind "k:up" \
+  --bind "g:first" \
+  --bind "G:last" \
+  --bind "z:offset-middle" \
+  --bind "space:jump" \
+  --bind "ctrl-f:page-down" \
+  --bind "ctrl-b:page-up" \
+  --bind "ctrl-d:half-page-down" \
+  --bind "ctrl-u:half-page-up" \
   --bind "tab:execute-silent($V --buf add interested {2})+reload($V --render)" \
   --bind "i:execute-silent($V --buf add interested {2})+reload($V --render)" \
   --bind "w:execute-silent($V --buf add watching {2})+reload($V --render)" \
@@ -448,14 +456,14 @@ fzf --no-input \
   --bind "B:execute($V --open {2} pick)" \
   --bind "start:reload($V --render)" \
   --bind "resize:reload($V --render)" \
-  --bind "/:show-input+unbind(tab,i,j,k,w,s,r,R,u,b,B,W,S,q,x)" \
-  --bind "enter:hide-input+rebind(tab,i,j,k,w,s,r,R,u,b,B,W,S,q,x)" \
-  --bind "esc:clear-query+hide-input+rebind(tab,i,j,k,w,s,r,R,u,b,B,W,S,q,x)" \
+  --bind "/:show-input+unbind(tab,i,j,k,g,G,z,space,w,s,r,R,u,b,B,W,S,q,Q,ctrl-f,ctrl-b,ctrl-d,ctrl-u)" \
+  --bind "enter:hide-input+rebind(tab,i,j,k,g,G,z,space,w,s,r,R,u,b,B,W,S,q,Q,ctrl-f,ctrl-b,ctrl-d,ctrl-u)" \
+  --bind "esc:clear-query+hide-input+rebind(tab,i,j,k,g,G,z,space,w,s,r,R,u,b,B,W,S,q,Q,ctrl-f,ctrl-b,ctrl-d,ctrl-u)" \
   --bind "q:execute-silent(touch '$commit')+accept" \
-  --bind "x:abort" \
+  --bind "Q:abort" \
   --bind "double-click:toggle" \
   < /dev/null >/dev/null || rc=$?
-# 0 accept, 1 accept-with-no-match, 130 abort (x/Ctrl-C) are normal; anything
+# 0 accept, 1 accept-with-no-match, 130 abort (Q/Ctrl-C) are normal; anything
 # else is an fzf startup failure — do NOT report a clean discard
 [[ ${rc:-0} == 0 || ${rc:-0} == 1 || ${rc:-0} == 130 ]] || exit "${rc:-2}"
 

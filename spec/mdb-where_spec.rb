@@ -457,6 +457,18 @@ RSpec.describe "bin/mdb-where" do
       expect(mdb_run("mdb-where", "-v", "100k").tconsts).to eq %w[tt1111111 tt0087803]
     end
 
+    it "rejects a bare k in -v" do
+      expect(mdb_run("mdb-where", "-v", "k")).to have_exit_status(65)
+    end
+
+    it "rejects none combined with other marks" do
+      expect(mdb_run("mdb-where", "-m", "seen,none")).to have_exit_status(65)
+    end
+
+    it "tolerates spaces in -c lists" do
+      expect(mdb_run("mdb-where", "-c", "m, tv").tconsts).to eq mdb_run("mdb-where", "-c", "m,tv").tconsts
+    end
+
     it "reads --format t as table" do
       expect(mdb_run("mdb-where", "--format", "t").output).to include("tconst")
     end

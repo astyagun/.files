@@ -106,13 +106,17 @@ module Mdb # rubocop:disable Metrics/ModuleLength
   # brew, macports and nix all install to different prefixes, and guessing
   # them broke on macOS. Deliberately NOT the whole PATH: the 127 test
   # needs an environment where fzf is absent.
+  def find_bin(tool)
+    ENV.fetch("PATH").split(":")
+      .map { |dir| File.join(dir, tool) }
+      .find { |path| File.executable?(path) && !File.directory?(path) }
+  end
+
   def system_path
     @system_path ||= begin
       dirs = ["/usr/bin", "/bin"]
       %w[bash jq].each do |tool|
-        found = ENV.fetch("PATH").split(":")
-          .map { |dir| File.join(dir, tool) }
-          .find { |path| File.executable?(path) && !File.directory?(path) }
+        found = find_bin(tool)
         dirs.unshift(File.dirname(found)) if found
       end
       dirs.uniq.join(":")

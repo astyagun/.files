@@ -79,8 +79,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ "$min_votes" != *[kK] ]] || min_votes="${min_votes%[kK]}000"   # 5k = 5000
-[[ "$marked" != none ]] || { no_marked=1; marked=""; }   # -m none == --no-marked
+if [[ "$min_votes" =~ ^[0-9]+[kK]$ ]]; then min_votes="${min_votes%[kK]}000"; fi   # 5k = 5000
 
 for v in "$year_exact" "$year_from" "$year_to" "$min_votes" "$limit" "$offset"; do
   [[ -z "$v" || "$v" =~ ^[0-9]+$ ]] || { echo "not a number: $v" >&2; exit 65; }
@@ -100,7 +99,9 @@ if [[ -n "$marked" ]]; then
   for m in "${ms[@]}"; do
     m=$(mdb_expand_status "$(trim "$m")")
     case "$m" in
-      any) [[ ${#ms[@]} -eq 1 ]] || { echo "--marked any cannot be combined: $marked" >&2; exit 65; } ;;
+      any)  [[ ${#ms[@]} -eq 1 ]] || { echo "--marked any cannot be combined: $marked" >&2; exit 65; } ;;
+      none) [[ ${#ms[@]} -eq 1 ]] || { echo "--marked none cannot be combined: $marked" >&2; exit 65; }
+            no_marked=1 ;;   # -m none == --no-marked
       *) mdb_is_status "$m" || { echo "bad --marked status: $m (known: $MDB_STATUS_LIST,any,none)" >&2; exit 65; }
          mark_in+="'$(sq "$m")'," ;;
     esac
@@ -128,7 +129,7 @@ if [[ -n "$types" ]]; then
   in_list=""
   IFS=',' read -ra ts <<< "$types"
   for t in "${ts[@]}"; do
-    t=$(mdb_expand_type "$t")
+    t=$(mdb_expand_type "$(trim "$t")")
     case "$t" in movie|tvSeries|tvMiniSeries|tvMovie) ;; *) echo "bad --type: $t (known: movie,tvSeries,tvMiniSeries,tvMovie)" >&2; exit 65 ;; esac
     in_list+="'$(sq "$t")',"
   done
@@ -171,7 +172,7 @@ fi
 if [[ -n "$marked" ]]; then
   if [[ "$(trim "${ms[0]}")" == any ]]; then
     where+=("EXISTS (SELECT 1 FROM mk.marks WHERE tconst = t.tconst)")
-  else
+  elif [[ -n "$mark_in" ]]; then   # none: no IN-list, no_marked speaks for it
     where+=("EXISTS (SELECT 1 FROM mk.marks WHERE tconst = t.tconst AND status IN (${mark_in%,}))")
   fi
 fi
