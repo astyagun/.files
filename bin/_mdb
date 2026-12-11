@@ -1,0 +1,113 @@
+#compdef mdb-fetch mdb-find mdb-import mdb-mark mdb-open mdb-stats mdb-umark mdb-vet mdb-where
+# shellcheck disable=SC2034,SC2148,SC2152,SC2154,SC2168,SC2207  # this file is a function body;
+# service/ret come from the completion system, arrays hold one-word names
+# Completions for the mdb family. Vocabulary comes from the scripts' own
+# constants (_mdb_common) and the catalog DB, so it cannot drift — except
+# the type shorts (m/tv/min/tvm), which are not derivable from the names.
+
+_mdb_const() {  # value of a bash constant exported by _mdb_common
+  local p cf
+  p=$(which mdb-find 2>/dev/null) || p="$HOME/.files/bin/mdb-find"
+  local r; r=$(realpath "$p" 2>/dev/null) && p="$r"   # a symlinked bin dir still resolves
+  cf="${p%/*}/_mdb_common"
+  [[ -r $cf ]] && bash -c ". '$cf' && printf '%s' \"\${$1}\"" 2>/dev/null
+}
+
+_mdb_genres() {
+  local db="${MDB_DB:-${MDB_CACHE:-$HOME/.cache/mdb}/catalog.sqlite}"
+  [[ -r $db ]] && sqlite3 "$db" "select name from genres order by name" 2>/dev/null
+}
+
+local ret=1
+local -a fields services genres status_vals
+local v
+# read -A on empty input yields ONE EMPTY ELEMENT, not an empty array — guard the source
+v=$(_mdb_const MDB_FIELD_NAMES); (( $#v )) && IFS=, read -rA fields <<< "$v"
+v=$(_mdb_const MDB_OPEN_SERVICES); (( $#v )) && read -rA services <<< "$v"
+genres=( $( _mdb_genres ) )
+
+local -a type_vals=( m:movie tv:tvSeries min:tvMiniSeries tvm:tvMovie
+                     movie tvSeries tvMiniSeries tvMovie )
+v=$(_mdb_const MDB_STATUS_LIST); (( $#v )) && IFS=, read -rA status_vals <<< "$v"
+local s
+for s in "${status_vals[@]}"; do status_vals+=( "${s[1]}:$s" ); done   # shorts by initial
+local -a fmt_vals=( t:table j:jsonl table jsonl )
+
+_types()    { _values -s , type   "${type_vals[@]}"; }
+# empty vocabulary (no catalog yet, no _mdb_common) must stay silent, not leak
+_statuses() { (( ${#status_vals} )) && _values     status  "${status_vals[@]}"; }
+_marked()   { (( ${#status_vals} )) && _values -s , marked "${status_vals[@]}" any none; }
+_fields()   { (( ${#fields} ))      && _values -s , field  "${fields[@]}"; }
+_genres()   { (( ${#genres} ))      && _values -s , genre  "${genres[@]}"; }
+_fmt()      { _values     format  "${fmt_vals[@]}"; }
+_sorts()    { _values     sort    r:rating v:votes y:year rating votes year; }
+
+local -a common=( '-h[show help]' '--help[show help]' )
+
+case "$service" in
+  mdb-where)
+    _arguments -s \
+      '(-c --type)'{-c,--type}'[title types; comma list = OR]:type:_types' \
+      '*'{-g,--genre}'[genres; comma = AND, repeated flags = OR]:genre:_genres' \
+      '(-y --year -yf --year-from -yt --year-to)'{-y,--year}'[airing in year N (point query)]:year:' \
+      '(-y --year)'{-yf,--year-from}'[still airing at or after N]:year:' \
+      '(-y --year)'{-yt,--year-to}'[started at or before N]:year:' \
+      {-r,--min-rating}'[min average rating]:rating:' \
+      {-v,--min-votes}'[min votes (5k = 5000)]:votes:' \
+      {-t,--title}'[title substring]:text:' \
+      '(-m --marked --no-marked)'{-m,--marked}'[only these mark statuses; comma list]:marked:_marked' \
+      {-n,--new-season}'[series whose catalog outgrew the mark]' \
+      '(-m --marked --no-marked)--no-marked[skip marked titles]' \
+      '--tconsts[restrict to tconsts from stdin]:-:(-)' \
+      {-s,--sort}'[sort key]:sort:_sorts' \
+      {-o,--order}'[sort order]:order:(desc asc)' \
+      {-l,--limit}'[max rows (default 20)]:N:' \
+      '--offset[skip N rows]:N:' \
+      {-f,--fields}'[output fields]:fields:_fields' \
+      '--format[output format]:format:_fmt' \
+      "${common[@]}" && ret=0
+    ;;
+  mdb-find)
+    _arguments -s \
+      '1:tconst:' \
+      {-f,--fields}'[output fields]:fields:_fields' \
+      '--format[output format]:format:_fmt' \
+      "${common[@]}" && ret=0
+    ;;
+  mdb-mark)
+    _arguments -s \
+      '1:tconst:' \
+      '2:status:_statuses' \
+      '3:reason:' \
+      '--seasons[finished seasons watched]:N:' \
+      "${common[@]}" && ret=0
+    ;;
+  mdb-umark)
+    _arguments -s \
+      '*:tconst:' \
+      "${common[@]}" && ret=0
+    ;;
+  mdb-open)
+    _arguments -s \
+      '1:tconst:' \
+      '2:service:('"$services"')' \
+      {-p,--print}'[print the URL instead of opening]' \
+      "${common[@]}" && ret=0
+    ;;
+  mdb-stats)
+    _arguments -s \
+      '*'{-s,--section}'[section to show (repeatable)]:section:(db count source type genre reason)' \
+      '--format[output format]:format:_fmt' \
+      "${common[@]}" && ret=0
+    ;;
+  mdb-vet)
+    _arguments -s \
+      '1:feed file:_files' \
+      "${common[@]}" && ret=0
+    ;;
+  *)
+    _arguments -s "${common[@]}" && ret=0
+    ;;
+esac
+
+return ret

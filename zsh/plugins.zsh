@@ -41,6 +41,8 @@ zinit ice wait as"completion" lucid
 zinit light ocodo/ollama_zsh_completion
 zinit ice wait as"completion" lucid
 zinit snippet ~/.files/bin/_ollama-extend-context
+zinit ice wait as"completion" lucid
+zinit snippet ~/.files/bin/_mdb
 
 zinit ice wait lucid
 zinit light djui/alias-tips
