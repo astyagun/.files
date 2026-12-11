@@ -141,8 +141,9 @@ alias -g T='| tail'
 alias -g G='| grep'
 alias -g R='| rg'
 
-alias -g X='| xargs'
 alias -g C='| strip-colors'
+alias -g V='| mdb-vet'
+alias -g X='| xargs'
 
 alias -g LL="2>&1 | less"
 alias -g NE="2> /dev/null"
